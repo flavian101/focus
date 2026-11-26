@@ -4,10 +4,11 @@ namespace focus {
 
 namespace {
 
-// actual_s is computed on the fly from linked sessions, so it can never drift out of sync.
+// actual_s and ai_s are computed on the fly from linked sessions, so they can never drift out of sync.
 constexpr const char* kSelect =
     "SELECT t.id, t.title, t.priority, t.estimate_min, t.status, t.day, t.created_at, t.completed_at,"
-    " COALESCE((SELECT SUM(s.active_s) FROM sessions s WHERE s.task_id = t.id), 0) AS actual_s, t.ai_mode"
+    " COALESCE((SELECT SUM(s.active_s) FROM sessions s WHERE s.task_id = t.id), 0) AS actual_s, t.ai_mode,"
+    " COALESCE((SELECT SUM(s.ai_s) FROM sessions s WHERE s.task_id = t.id), 0) AS ai_s"
     " FROM tasks t";
 
 Task readTask(Statement& st) {
@@ -22,6 +23,7 @@ Task readTask(Statement& st) {
     t.completedAt     = st.columnIsNull(7) ? 0 : st.columnInt(7);
     t.actualSeconds   = st.columnInt(8);
     t.aiMode          = parseAiMode(st.columnText(9)).value_or(AiMode::Assisted);
+    t.aiSeconds       = st.columnInt(10);
     return t;
 }
 

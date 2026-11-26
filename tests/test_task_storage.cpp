@@ -143,3 +143,37 @@ TEST_CASE("upgrading a v2 database adds the plan tables and keeps sessions") {
     CHECK_FALSE(rows[0].taskId.has_value());
     CHECK_NOTHROW(TaskRepository(db).insert(newTask("works", Priority::Could, "2026-11-23")));
 }
+
+TEST_CASE("tasks: how much of a task's time went to AI is added up from its sessions") {
+    auto db = Database::open(":memory:");
+    migrate(db);
+    TaskRepository tasks(db);
+    SessionRepository sessions(db);
+
+    Task t;
+    t.title = "write the proof"; t.day = "2026-11-23"; t.createdAt = 1;
+    const auto id    = tasks.insert(t);
+    const auto other = tasks.insert(t);
+
+    const int ai[] = {300, 0};            // a session with 5 minutes in AI tools, and one fully solo
+    for (int seconds : ai) {
+        SessionSummary s;
+        s.goal           = "work";
+        s.plannedSeconds = 1500;
+        s.activeSeconds  = 1200;
+        s.taskId         = id;
+        s.secondsByCategory[static_cast<std::size_t>(ActivityCategory::AiAssistant)] = seconds;
+        sessions.insert(s);
+    }
+    SessionSummary loose;                 // AI time in a session with no task belongs to no task
+    loose.goal           = "no task";
+    loose.plannedSeconds = 600;
+    loose.activeSeconds  = 600;
+    loose.secondsByCategory[static_cast<std::size_t>(ActivityCategory::AiAssistant)] = 500;
+    sessions.insert(loose);
+
+    CHECK(tasks.find(id)->aiSeconds == 300);
+    CHECK(tasks.find(id)->actualSeconds == 2400);   // so this task was done about 12% with AI
+    CHECK(tasks.find(other)->aiSeconds == 0);
+    CHECK(tasks.forDay("2026-11-23").at(0).aiSeconds == 300);
+}

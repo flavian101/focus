@@ -52,6 +52,7 @@ struct Task {
     std::int64_t createdAt = 0;    // unix seconds
     std::int64_t completedAt = 0;  // unix seconds, 0 while not done
     std::int64_t actualSeconds = 0;  // time spent in sessions linked to this task (filled in by storage)
+    std::int64_t aiSeconds = 0;      // of that, time spent inside AI tools (filled in by storage), so "solo or with AI" is visible
 };
 
 }  // namespace focus
