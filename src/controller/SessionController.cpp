@@ -9,6 +9,7 @@
 #include "storage/CheckInRepository.h"
 #include "storage/SessionRepository.h"
 #include "storage/SettingsRepository.h"
+#include "storage/AiVisitRepository.h"
 #include "storage/TaskRepository.h"
 #include "storage/WellnessRepository.h"
 
@@ -114,6 +115,7 @@ bool SessionController::start(SessionPlan plan, CheckIn before, Clock::time_poin
     if (!session_.start(std::move(plan), now)) return false;
     before_          = std::move(before);
     awaitingCheckIn_ = false;  // starting again simply drops a check-in the user never answered
+    lastSessionRatingPending_ = false;
     lastFinished_.reset();
     present_      = true;
     lastSampleAt_ = now;
@@ -130,6 +132,17 @@ void SessionController::resume(Clock::time_point now) {
     session_.resume(now);
 }
 void SessionController::logAiUse(Clock::time_point now) { session_.logManualAiUse(now); }
+
+bool SessionController::rateLastAiVisit(AiRating rating) {
+    if (session_.isActive()) return session_.rateLastAiVisit(rating);
+
+    // The session just ended and is already saved, so the answer goes straight to its stored visit.
+    if (!awaitingCheckIn_ || !lastSessionRatingPending_) return false;
+    if (!AiVisitRepository(db_).rateLast(lastSessionId_, rating)) return false;
+    lastSessionRatingPending_ = false;
+    if (lastFinished_ && !lastFinished_->aiLog.empty()) lastFinished_->aiLog.back().rating = rating;
+    return true;
+}
 
 void SessionController::abandon(Clock::time_point now) {
     eventNow_ = now;
@@ -182,14 +195,21 @@ void SessionController::onSessionEvent(const SessionEvent& event) {
             scheduler_.resume(eventNow_);
             break;
         case Type::AiVisit: {
+            // Throughout: AI is the plan, so no nudge. Solo: the "no AI planned" warning that follows says it better.
+            if (s.aiMode != AiMode::Assisted) break;
             std::string count = std::to_string(s.aiTotal());
             if (s.aiBudget) count += " of " + std::to_string(*s.aiBudget);
             notify("AI visit " + count, "Be specific: what is the exact question, and what did you already try?");
             break;
         }
         case Type::AiBudgetExceeded:
-            notify("AI budget used up",
-                   "Write down what you've tried. Is this a real blocker, or are you avoiding the hard part?");
+            if (s.aiMode == AiMode::Solo) {
+                notify("AI in a solo session",
+                       "You planned this one without AI. Write down what you're stuck on before you ask.");
+            } else {
+                notify("AI budget used up",
+                       "Write down what you've tried. Is this a real blocker, or are you avoiding the hard part?");
+            }
             break;
         case Type::Completed:
             notify("Session complete", "Nice work. Take a short break.");
@@ -209,6 +229,7 @@ void SessionController::persistIfFinished() {
     CheckInRepository checkIns(db_);
     Transaction tx(db_);  // the session and its "before" check-in are saved together, or not at all
     lastSessionId_ = sessions.insert(session_.current());
+    AiVisitRepository(db_).insertAll(lastSessionId_, session_.current().aiLog);  // saved with the session, or not at all
     CheckIn b      = before_;
     b.sessionId    = lastSessionId_;
     checkIns.insert(b);
@@ -217,6 +238,8 @@ void SessionController::persistIfFinished() {
     lastFinished_        = session_.current();
     lastFinished_->id    = lastSessionId_;
     awaitingCheckIn_     = true;
+    const auto& log      = session_.current().aiLog;
+    lastSessionRatingPending_ = !log.empty() && log.back().rating == AiRating::Unrated;  // a visit just before the end
 }
 
 void SessionController::submitAfterCheckIn(CheckIn after) {
@@ -226,9 +249,13 @@ void SessionController::submitAfterCheckIn(CheckIn after) {
     after.createdAt = unixNow();
     if (after.isValid()) CheckInRepository(db_).insert(after);  // an invalid one is dropped, not fatal
     awaitingCheckIn_ = false;
+    lastSessionRatingPending_ = false;
 }
 
-void SessionController::skipAfterCheckIn() { awaitingCheckIn_ = false; }
+void SessionController::skipAfterCheckIn() {
+    awaitingCheckIn_          = false;
+    lastSessionRatingPending_ = false;  // the question goes away with the check-in; the visit stays unrated
+}
 
 // ------------------------------------------------------------------------------ all-day activity
 
@@ -406,6 +433,13 @@ TaskResult SessionController::addTask(const std::string& day, std::string title,
     return TaskResult{true, {}, repo.insert(t)};
 }
 
+TaskResult SessionController::setTaskAiMode(std::int64_t id, AiMode mode) {
+    TaskRepository repo(db_);
+    if (!repo.find(id)) return TaskResult{false, "That task no longer exists.", id};
+    repo.setAiMode(id, mode);
+    return TaskResult{true, {}, id};
+}
+
 TaskResult SessionController::setTaskPriority(std::int64_t id, Priority priority) {
     TaskRepository repo(db_);
     auto existing = repo.find(id);
@@ -479,6 +513,8 @@ ControllerSnapshot SessionController::snapshot(Clock::time_point now) const {
         snap.secondsByCategory = s.secondsByCategory;
         snap.aiUsed           = s.aiTotal();
         snap.aiBudget         = s.aiBudget;
+        snap.aiMode           = s.aiMode;
+        snap.aiRatingPending  = session_.isActive() ? session_.aiRatingPending() : lastSessionRatingPending_;
     }
     if (session_.isActive()) {
         snap.remainingSeconds = session_.remaining(now).count();
@@ -491,6 +527,11 @@ ControllerSnapshot SessionController::snapshot(Clock::time_point now) const {
     snap.present      = present_;
     snap.lastFinished = lastFinished_;
     return snap;
+}
+
+AiReport SessionController::aiReport(int days) {
+    const std::int64_t since = unixNow() - static_cast<std::int64_t>(std::max(days, 1)) * 24 * 3600;
+    return summarizeAi(SessionRepository(db_).startedSince(since), AiVisitRepository(db_).forSessionsStartedSince(since));
 }
 
 StatsReport SessionController::stats(int days) {

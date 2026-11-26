@@ -12,6 +12,7 @@
 #include "core/ActivitySource.h"
 #include "core/CheckIn.h"
 #include "core/ActivityTracker.h"
+#include "core/AiAssessment.h"
 #include "core/Configuration.h"
 #include "core/DaySummary.h"
 #include "core/DayPlan.h"
@@ -73,6 +74,9 @@ struct ControllerSnapshot {
     std::array<std::int64_t, kActivityCategoryCount> secondsByCategory{};
     int aiUsed = 0;
     std::optional<int> aiBudget;
+    AiMode aiMode = AiMode::Assisted;  // what was planned for AI in this session
+    // True when there is an AI visit you have not said anything about yet ("did that help?"). Optional to answer.
+    bool aiRatingPending = false;
     bool present = true;  // false while away from the keyboard
     std::optional<SessionSummary> lastFinished;  // set once a session has ended, until the next start
 };
@@ -95,6 +99,11 @@ public:
     void abandon(Clock::time_point now);
     void logAiUse(Clock::time_point now);  // for AI you use where we cannot see it (inside the editor, ...)
 
+    // "Did that AI visit help?" Answers the latest visit, while the session runs or during its check-in.
+    // Optional on purpose: an unanswered question leaves the visit unrated, which means unknown, never bad.
+    // Returns false if there is nothing to rate right now.
+    bool rateLastAiVisit(AiRating rating);
+
     // Call about once a second. Samples what the user is doing, fires reminders, ends the session on time.
     void tick(Clock::time_point now);
 
@@ -105,6 +114,7 @@ public:
     // ---- the day plan. `day` is the caller's local date as "YYYY-MM-DD". ----------------
     TaskResult addTask(const std::string& day, std::string title, Priority priority, int estimateMinutes);
     TaskResult setTaskPriority(std::int64_t id, Priority priority);
+    TaskResult setTaskAiMode(std::int64_t id, AiMode mode);  // what you plan for AI on this task
     void setTaskStatus(std::int64_t id, TaskStatus status);
     // Moves unfinished tasks from earlier days onto `today`. If that would break the must-do
     // limit, the extra ones come over as "Should". Returns how many tasks moved.
@@ -150,6 +160,9 @@ public:
 
     ControllerSnapshot snapshot(Clock::time_point now) const;
     StatsReport stats(int days);
+    // How your AI use looks over the last `days`: planned versus actual, how long you wait before asking, and how
+    // often it helped. Sessions from before visits were logged are counted separately and never guessed at.
+    AiReport aiReport(int days);
     std::vector<SessionSummary> recentSessions(int limit);
 
     const Configuration& config() const { return config_; }
@@ -174,6 +187,7 @@ private:
 
     ActivityTracker tracker_;
     bool trackingEnabled_ = true;
+    bool lastSessionRatingPending_ = false;  // the session that just ended has a last AI visit nobody has rated yet
     bool inputCounting_   = false;  // whether the source has been asked to count input events
     bool haveForegroundKey_ = false;
     std::size_t foregroundKey_ = 0;  // hash of the last foreground window, only to notice a change; never stored, never logged

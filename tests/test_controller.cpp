@@ -4,6 +4,7 @@
 
 #include "controller/SessionController.h"
 #include "storage/ActivityRepository.h"
+#include "storage/AiVisitRepository.h"
 #include "storage/CheckInRepository.h"
 #include "storage/Migrations.h"
 #include "storage/SessionRepository.h"
@@ -749,4 +750,212 @@ TEST_CASE("engagement: it survives being saved and reloaded, merged with what is
     CHECK(after.keyEvents == before.keyEvents);
     CHECK(after.engagedSeconds == before.engagedSeconds);
     CHECK(after.scrollEvents == 143);
+}
+
+// ---------------------------------------------------------------------------------- AI versus solo
+
+namespace {
+SessionPlan planMode(AiMode mode, std::optional<int> budget = 3) {
+    SessionPlan p = plan(25min, budget);
+    p.aiMode      = mode;
+    return p;
+}
+const ForegroundWindow kEditor{"Code.exe", "main.cpp - Visual Studio Code"};
+const ForegroundWindow kAi{"chrome.exe", "Claude - Google Chrome"};
+
+std::int64_t lastSessionId(Rig& rig) { return SessionRepository(rig.db).recent(1).at(0).id; }
+}  // namespace
+
+TEST_CASE("ai: visits are saved with the session, with when they began and how long they lasted") {
+    Rig rig;
+    rig.controller.start(planMode(AiMode::Assisted), mood(3, 3), t0);
+    rig.source.window = kEditor;
+    rig.controller.tick(t0 + 2s);
+    rig.source.window = kAi;
+    rig.controller.tick(t0 + 7min);     // switched to the AI tool seven minutes in
+    rig.controller.tick(t0 + 8min);
+    rig.source.window = kEditor;
+    rig.controller.tick(t0 + 9min);     // and back to work two minutes later
+    rig.controller.abandon(t0 + 10min);
+
+    auto sessions = SessionRepository(rig.db).recent(1);
+    REQUIRE(sessions.size() == 1);
+    CHECK(sessions[0].aiMode == AiMode::Assisted);
+    CHECK(sessions[0].firstAiSeconds == 420);
+
+    auto visits = AiVisitRepository(rig.db).forSession(sessions[0].id);
+    REQUIRE(visits.size() == 1);
+    CHECK(visits[0].offsetSeconds == 420);
+    CHECK(visits[0].durationSeconds == 120);
+    CHECK(visits[0].source == AiVisitSource::Detected);
+    CHECK(visits[0].rating == AiRating::Unrated);
+}
+
+TEST_CASE("ai: a manual log is saved as a visit with no duration") {
+    Rig rig;
+    rig.controller.start(planMode(AiMode::Assisted), mood(3, 3), t0);
+    rig.controller.logAiUse(t0 + 3min);
+    rig.controller.abandon(t0 + 5min);
+
+    auto visits = AiVisitRepository(rig.db).forSession(lastSessionId(rig));
+    REQUIRE(visits.size() == 1);
+    CHECK(visits[0].source == AiVisitSource::Manual);
+    CHECK(visits[0].offsetSeconds == 180);
+    CHECK(visits[0].durationSeconds == 0);
+}
+
+TEST_CASE("ai: a session with no AI saves no visits, and 'never reached for it' stays empty") {
+    Rig rig;
+    rig.controller.start(planMode(AiMode::Solo), mood(3, 3), t0);
+    rig.controller.tick(t0 + 2s);
+    rig.controller.abandon(t0 + 5min);
+    auto sessions = SessionRepository(rig.db).recent(1);
+    CHECK(sessions[0].aiMode == AiMode::Solo);
+    CHECK_FALSE(sessions[0].firstAiSeconds.has_value());
+    CHECK(AiVisitRepository(rig.db).forSession(sessions[0].id).empty());
+}
+
+TEST_CASE("ai: the snapshot shows the plan and asks 'did that help?' only once a visit is over") {
+    Rig rig;
+    rig.controller.start(planMode(AiMode::Solo), mood(3, 3), t0);
+    CHECK(rig.controller.snapshot(t0).aiMode == AiMode::Solo);
+    CHECK_FALSE(rig.controller.snapshot(t0).aiRatingPending);
+
+    rig.source.window = kAi;
+    rig.controller.tick(t0 + 2s);
+    CHECK_FALSE(rig.controller.snapshot(t0 + 2s).aiRatingPending);       // still in it
+    rig.source.window = kEditor;
+    rig.controller.tick(t0 + 5min);
+    CHECK(rig.controller.snapshot(t0 + 5min).aiRatingPending);           // now it can be answered
+}
+
+TEST_CASE("ai: rating a visit during the session is saved with it") {
+    Rig rig;
+    rig.controller.start(planMode(AiMode::Assisted), mood(3, 3), t0);
+    rig.source.window = kAi;
+    rig.controller.tick(t0 + 6min);
+    rig.source.window = kEditor;
+    rig.controller.tick(t0 + 8min);
+
+    CHECK(rig.controller.rateLastAiVisit(AiRating::Helped));
+    CHECK_FALSE(rig.controller.snapshot(t0 + 8min).aiRatingPending);
+    CHECK_FALSE(rig.controller.rateLastAiVisit(AiRating::No));           // one answer per visit
+    rig.controller.abandon(t0 + 9min);
+
+    auto visits = AiVisitRepository(rig.db).forSession(lastSessionId(rig));
+    REQUIRE(visits.size() == 1);
+    CHECK(visits[0].rating == AiRating::Helped);
+}
+
+TEST_CASE("ai: a visit still open when time runs out can be rated during the check-in") {
+    Rig rig;
+    rig.controller.start(planMode(AiMode::Assisted), mood(3, 3), t0);
+    rig.source.window = kAi;
+    rig.controller.tick(t0 + 20min);      // asked AI near the end...
+    rig.controller.tick(t0 + 25min);      // ...and the timer ran out while still in it
+
+    auto snap = rig.controller.snapshot(t0 + 25min);
+    REQUIRE(snap.phase == Phase::CheckIn);
+    CHECK(snap.aiRatingPending);
+    CHECK(AiVisitRepository(rig.db).forSession(lastSessionId(rig)).at(0).durationSeconds == 300);   // 20 to 25 min
+
+    CHECK(rig.controller.rateLastAiVisit(AiRating::Partly));
+    CHECK_FALSE(rig.controller.snapshot(t0 + 25min).aiRatingPending);
+    CHECK_FALSE(rig.controller.rateLastAiVisit(AiRating::No));
+    CHECK(AiVisitRepository(rig.db).forSession(lastSessionId(rig)).at(0).rating == AiRating::Partly);
+    REQUIRE(rig.controller.snapshot(t0 + 25min).lastFinished.has_value());
+    CHECK(rig.controller.snapshot(t0 + 25min).lastFinished->aiLog.at(0).rating == AiRating::Partly);
+}
+
+TEST_CASE("ai: skipping the check-in leaves the last visit unrated, and the question goes away") {
+    Rig rig;
+    rig.controller.start(planMode(AiMode::Assisted), mood(3, 3), t0);
+    rig.controller.logAiUse(t0 + 2min);
+    rig.controller.abandon(t0 + 5min);
+    CHECK(rig.controller.snapshot(t0 + 5min).aiRatingPending);
+
+    rig.controller.skipAfterCheckIn();
+    CHECK_FALSE(rig.controller.snapshot(t0 + 6min).aiRatingPending);
+    CHECK_FALSE(rig.controller.rateLastAiVisit(AiRating::Helped));       // too late: the session is closed
+    CHECK(AiVisitRepository(rig.db).forSession(lastSessionId(rig)).at(0).rating == AiRating::Unrated);   // unknown, not bad
+}
+
+TEST_CASE("ai: starting a new session drops a question nobody answered") {
+    Rig rig;
+    rig.controller.start(planMode(AiMode::Assisted), mood(3, 3), t0);
+    rig.controller.logAiUse(t0 + 2min);
+    rig.controller.abandon(t0 + 5min);
+    REQUIRE(rig.controller.snapshot(t0 + 5min).aiRatingPending);
+
+    REQUIRE(rig.controller.start(planMode(AiMode::Assisted), mood(3, 3), t0 + 6min));
+    CHECK_FALSE(rig.controller.snapshot(t0 + 6min).aiRatingPending);
+}
+
+TEST_CASE("ai: there is nothing to rate when nothing is running") {
+    Rig rig;
+    CHECK_FALSE(rig.controller.rateLastAiVisit(AiRating::Helped));
+}
+
+TEST_CASE("ai nudges: Assisted says how many visits, Solo says it was planned without AI, Throughout says nothing") {
+    {
+        Rig rig;
+        rig.source.window = kAi;
+        rig.controller.start(planMode(AiMode::Assisted, 3), mood(3, 3), t0);
+        rig.controller.tick(t0 + 2s);
+        CHECK(rig.notified("AI visit 1 of 3"));
+    }
+    {
+        Rig rig;
+        rig.source.window = kAi;
+        rig.controller.start(planMode(AiMode::Solo), mood(3, 3), t0);
+        rig.controller.tick(t0 + 2s);
+        CHECK(rig.notified("AI in a solo session"));
+        CHECK_FALSE(rig.notified("AI budget used up"));                  // one message, not two
+        CHECK_FALSE(rig.notified("AI visit 1 of 0"));
+    }
+    {
+        Rig rig;
+        rig.source.window = kAi;
+        rig.controller.start(planMode(AiMode::Throughout), mood(3, 3), t0);
+        rig.controller.tick(t0 + 2s);
+        rig.controller.logAiUse(t0 + 1min);
+        CHECK(rig.notifications == std::vector<std::string>{"Focus started"});   // AI is the plan: no nagging, still recorded
+        CHECK(rig.controller.snapshot(t0 + 1min).aiUsed == 2);
+    }
+}
+
+TEST_CASE("ai tasks: a task remembers what you plan for AI, and it survives being carried over") {
+    Rig rig;
+    auto added = rig.controller.addTask("2026-11-22", "write the proof", Priority::Should, 25);
+    REQUIRE(added.ok);
+    CHECK(rig.controller.task(added.id)->aiMode == AiMode::Assisted);    // the original behaviour is the default
+
+    CHECK(rig.controller.setTaskAiMode(added.id, AiMode::Solo).ok);
+    CHECK(rig.controller.task(added.id)->aiMode == AiMode::Solo);
+    CHECK_FALSE(rig.controller.setTaskAiMode(9999, AiMode::Solo).ok);    // a task that no longer exists
+
+    CHECK(rig.controller.carryOverUnfinished("2026-11-23") == 1);
+    CHECK(rig.controller.tasksFor("2026-11-23").at(0).aiMode == AiMode::Solo);
+}
+
+TEST_CASE("ai report: sessions are summarized by what was planned and what happened") {
+    Rig rig;
+    rig.source.window = kAi;
+    rig.controller.start(planMode(AiMode::Solo), mood(3, 3), t0);        // planned without AI, used it
+    rig.controller.tick(t0 + 2s);
+    rig.controller.abandon(t0 + 3min);
+    rig.controller.skipAfterCheckIn();
+
+    rig.source.window = kEditor;
+    rig.controller.start(planMode(AiMode::Assisted), mood(3, 3), t0 + 10min);   // no AI at all
+    rig.controller.tick(t0 + 10min + 2s);
+    rig.controller.abandon(t0 + 15min);
+
+    auto report = rig.controller.aiReport(30);
+    CHECK(report.sessions == 2);
+    CHECK(report.solo == 1);
+    CHECK(report.assisted == 1);
+    CHECK(report.sessionsWithAi == 1);
+    CHECK(report.count(AiPattern::SoloBroken) == 1);
+    CHECK(report.count(AiPattern::None) == 1);
 }
