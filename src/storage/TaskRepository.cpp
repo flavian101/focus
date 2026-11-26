@@ -7,7 +7,7 @@ namespace {
 // actual_s is computed on the fly from linked sessions, so it can never drift out of sync.
 constexpr const char* kSelect =
     "SELECT t.id, t.title, t.priority, t.estimate_min, t.status, t.day, t.created_at, t.completed_at,"
-    " COALESCE((SELECT SUM(s.active_s) FROM sessions s WHERE s.task_id = t.id), 0) AS actual_s"
+    " COALESCE((SELECT SUM(s.active_s) FROM sessions s WHERE s.task_id = t.id), 0) AS actual_s, t.ai_mode"
     " FROM tasks t";
 
 Task readTask(Statement& st) {
@@ -21,6 +21,7 @@ Task readTask(Statement& st) {
     t.createdAt       = st.columnInt(6);
     t.completedAt     = st.columnIsNull(7) ? 0 : st.columnInt(7);
     t.actualSeconds   = st.columnInt(8);
+    t.aiMode          = parseAiMode(st.columnText(9)).value_or(AiMode::Assisted);
     return t;
 }
 
@@ -28,8 +29,8 @@ Task readTask(Statement& st) {
 
 std::int64_t TaskRepository::insert(const Task& t) {
     auto st = db_.prepare(
-        "INSERT INTO tasks (title, priority, estimate_min, status, day, created_at, completed_at)"
-        " VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7);");
+        "INSERT INTO tasks (title, priority, estimate_min, status, day, created_at, completed_at, ai_mode)"
+        " VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8);");
     st.bind(1, t.title)
         .bind(2, static_cast<std::int64_t>(t.priority))
         .bind(3, t.estimateMinutes)
@@ -37,6 +38,7 @@ std::int64_t TaskRepository::insert(const Task& t) {
         .bind(5, t.day)
         .bind(6, t.createdAt);
     if (t.completedAt != 0) st.bind(7, t.completedAt); else st.bindNull(7);
+    st.bind(8, std::string(aiModeName(t.aiMode)));
     st.run();
     return db_.lastInsertRowId();
 }
@@ -75,6 +77,12 @@ void TaskRepository::setStatus(std::int64_t id, TaskStatus status, std::int64_t 
 void TaskRepository::setPriority(std::int64_t id, Priority priority) {
     auto st = db_.prepare("UPDATE tasks SET priority = ?1 WHERE id = ?2;");
     st.bind(1, static_cast<std::int64_t>(priority)).bind(2, id);
+    st.run();
+}
+
+void TaskRepository::setAiMode(std::int64_t id, AiMode mode) {
+    auto st = db_.prepare("UPDATE tasks SET ai_mode = ?1 WHERE id = ?2;");
+    st.bind(1, std::string(aiModeName(mode))).bind(2, id);
     st.run();
 }
 

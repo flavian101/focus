@@ -8,6 +8,7 @@ add_library(focus_storage STATIC
   WellnessRepository.cpp
   SettingsRepository.cpp
   ActivityRepository.cpp
+  AiVisitRepository.cpp
   AppRuleRepository.cpp
 )
 target_link_libraries(focus_storage PUBLIC focus_core PRIVATE SQLite3::SQLite3)

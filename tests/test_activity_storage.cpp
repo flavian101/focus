@@ -80,13 +80,12 @@ TEST_CASE("activity: nothing is stored for empty or zero-second buckets") {
 TEST_CASE("upgrading a v4 database adds the activity table and keeps tasks") {
     auto db = Database::open(":memory:");
     migrate(db, 4);
-    Task t;
-    t.title = "survived"; t.day = "2026-11-23"; t.createdAt = 1;
-    TaskRepository(db).insert(t);
+    // Raw SQL, because TaskRepository now writes the v8 ai_mode column that an older database does not have yet.
+    db.exec("INSERT INTO tasks (title, priority, estimate_min, status, day, created_at) VALUES ('survived', 2, 25, 'todo', '2026-11-23', 1);");
     CHECK(db.userVersion() == 4);
 
     migrate(db);
-    CHECK(db.userVersion() == 7);
+    CHECK(db.userVersion() == 8);
     CHECK(TaskRepository(db).forDay("2026-11-23").size() == 1);
     CHECK_NOTHROW(ActivityRepository(db).addSeconds({bucket("2026-11-23", 600, Cat::Focus, "code", 30)}));
 }
@@ -172,7 +171,7 @@ TEST_CASE("upgrading a v6 database keeps existing activity, with no engagement r
     CHECK(db.userVersion() == 6);
 
     migrate(db);
-    CHECK(db.userVersion() == 7);
+    CHECK(db.userVersion() == 8);
     auto day = ActivityRepository(db).forDay("2026-11-23");
     REQUIRE(day.size() == 1);
     CHECK(day[0].seconds == 45);          // history survived

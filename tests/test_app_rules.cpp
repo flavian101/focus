@@ -84,7 +84,7 @@ TEST_CASE("upgrading a v5 database adds app rules and keeps activity") {
     db.exec("INSERT INTO activity_minutes (day, minute_of_day, category, app, seconds) VALUES ('2026-11-23', 600, 'focus', 'code', 60);");
     CHECK(db.userVersion() == 5);
     migrate(db);
-    CHECK(db.userVersion() == 7);
+    CHECK(db.userVersion() == 8);
     CHECK(ActivityRepository(db).forDay("2026-11-23").size() == 1);
     CHECK_NOTHROW(AppRuleRepository(db).set("code", Cat::Focus, 1));
 }

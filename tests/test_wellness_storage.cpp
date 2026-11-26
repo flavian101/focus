@@ -91,13 +91,12 @@ TEST_CASE("the database refuses a glass at an impossible time") {
 TEST_CASE("upgrading a v3 database adds water, meals and settings and keeps tasks and sessions") {
     auto db = Database::open(":memory:");
     migrate(db, 3);
-    Task t;
-    t.title = "survived the upgrade"; t.day = "2026-11-23"; t.createdAt = 1;
-    TaskRepository(db).insert(t);
+    // Raw SQL, because TaskRepository now writes the v8 ai_mode column that an older database does not have yet.
+    db.exec("INSERT INTO tasks (title, priority, estimate_min, status, day, created_at) VALUES ('survived the upgrade', 2, 25, 'todo', '2026-11-23', 1);");
     CHECK(db.userVersion() == 3);
 
     migrate(db);
-    CHECK(db.userVersion() == 7);
+    CHECK(db.userVersion() == 8);
     CHECK(TaskRepository(db).forDay("2026-11-23").size() == 1);
     CHECK_NOTHROW(WellnessRepository(db).addGlass("2026-11-23", 600, 1));
     CHECK_NOTHROW(SettingsRepository(db).set("k", "v"));

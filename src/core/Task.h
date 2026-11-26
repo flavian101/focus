@@ -4,6 +4,8 @@
 #include <string>
 #include <string_view>
 
+#include "core/AiUse.h"
+
 namespace focus {
 
 // How much a task matters today. Lower number = more important.
@@ -45,6 +47,7 @@ struct Task {
     Priority priority = Priority::Should;
     int estimateMinutes = 25;
     TaskStatus status = TaskStatus::Todo;
+    AiMode aiMode = AiMode::Assisted;  // what you plan for AI on this task; a session started from it begins with this
     std::string day;  // local calendar day "YYYY-MM-DD". The caller decides what "today" is, so core never needs a time zone.
     std::int64_t createdAt = 0;    // unix seconds
     std::int64_t completedAt = 0;  // unix seconds, 0 while not done

@@ -9,7 +9,7 @@ namespace {
 
 // Rule: never edit a step that has shipped. To change the schema, append a new step.
 // Step N takes the database from version N to version N+1.
-constexpr std::array<const char*, 7> kSteps = {
+constexpr std::array<const char*, 8> kSteps = {
     // v0 -> v1
     R"sql(
     CREATE TABLE sessions (
@@ -119,6 +119,26 @@ constexpr std::array<const char*, 7> kSteps = {
     ALTER TABLE activity_minutes ADD COLUMN scroll_n  INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE activity_minutes ADD COLUMN key_n     INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE activity_minutes ADD COLUMN click_n   INTEGER NOT NULL DEFAULT 0;
+    )sql",
+    // v7 -> v8: AI versus solo. What was PLANNED for AI (per session and per task), when you first reached for it,
+    // and one row per AI visit: when, how long, and whether it helped. Never what was asked or answered.
+    // Sessions and tasks from before this keep the original behaviour ('assisted'), and old sessions have no
+    // per-visit rows (only their counts), which is how the app knows not to guess about them.
+    R"sql(
+    ALTER TABLE sessions ADD COLUMN ai_mode TEXT NOT NULL DEFAULT 'assisted'
+        CHECK (ai_mode IN ('solo', 'assisted', 'throughout'));
+    ALTER TABLE sessions ADD COLUMN first_ai_s INTEGER CHECK (first_ai_s IS NULL OR first_ai_s >= 0);
+    ALTER TABLE tasks ADD COLUMN ai_mode TEXT NOT NULL DEFAULT 'assisted'
+        CHECK (ai_mode IN ('solo', 'assisted', 'throughout'));
+    CREATE TABLE ai_visits (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        session_id  INTEGER NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
+        offset_s    INTEGER NOT NULL CHECK (offset_s >= 0),
+        duration_s  INTEGER NOT NULL DEFAULT 0 CHECK (duration_s >= 0),
+        source      TEXT    NOT NULL CHECK (source IN ('detected', 'manual')),
+        rating      TEXT             CHECK (rating IS NULL OR rating IN ('helped', 'partly', 'no'))
+    );
+    CREATE INDEX idx_ai_visits_session ON ai_visits (session_id);
     )sql",
 };
 

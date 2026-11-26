@@ -25,6 +25,7 @@ public:
 
     void setStatus(std::int64_t id, TaskStatus status, std::int64_t completedAt);
     void setPriority(std::int64_t id, Priority priority);
+    void setAiMode(std::int64_t id, AiMode mode);
     void moveToDay(std::int64_t id, const std::string& day);
 
 private:
