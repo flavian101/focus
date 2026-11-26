@@ -5,8 +5,10 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "core/Activity.h"
+#include "core/AiUse.h"
 #include "core/Timer.h"
 
 namespace focus {
@@ -19,7 +21,9 @@ struct SessionPlan {
     std::string goal;      // the specific thing you will get done
     std::string approach;  // what you will try on your own BEFORE asking anyone or any AI
     std::chrono::minutes duration{25};
-    std::optional<int> aiBudget;  // max AI consultations this session; nullopt = no limit
+    std::optional<int> aiBudget;  // max AI consultations this session; nullopt = no limit. Only used in Assisted mode:
+                                  // Solo means a budget of 0, and Throughout means no limit.
+    AiMode aiMode = AiMode::Assisted;    // what you plan for AI in this session
     std::optional<std::int64_t> taskId;  // the planned task this session works on, if any
 };
 
@@ -37,6 +41,9 @@ struct SessionSummary {
     std::optional<std::int64_t> taskId;  // see SessionPlan::taskId
     int aiVisits = 0;      // detected: switched to an AI tool window
     int aiManualLogs = 0;  // self-reported (e.g. AI inside the editor, which we can't see)
+    AiMode aiMode = AiMode::Assisted;       // what was planned
+    std::vector<AiVisit> aiLog;             // each visit, in order: when, how long, and whether it helped
+    std::optional<int> firstAiSeconds;      // how long you worked before the first AI visit; nullopt = none
     std::array<std::int64_t, kActivityCategoryCount> secondsByCategory{};
 
     std::int64_t secondsIn(ActivityCategory c) const {
@@ -75,6 +82,11 @@ public:
     void recordActivity(ActivityCategory category, Clock::time_point now);
     void logManualAiUse(Clock::time_point now);
 
+    // "Did that AI visit help?" There is something to ask when the latest visit is over (or was logged by hand)
+    // and not yet rated. Rating is optional: an unanswered question simply leaves the visit unrated.
+    bool aiRatingPending() const;
+    bool rateLastAiVisit(AiRating rating);  // false if there is nothing to rate right now
+
     // "The user has had no keyboard/mouse input for idleFor." Call it instead of recordActivity
     // while idle. The whole idle stretch is moved to the Away category, even the part that was
     // already credited before we knew they had left.
@@ -89,6 +101,8 @@ private:
     void creditElapsed(Clock::time_point now);
     void refreshSummarySeconds();
     void checkAiBudget();
+    void beginAiVisit(AiVisitSource source, Clock::time_point now);
+    void syncOpenVisit();
     void finish(SessionOutcome outcome, Clock::time_point now);
     void notifyListener(SessionEvent::Type type) const;
 
@@ -104,6 +118,11 @@ private:
     ActivityCategory categoryBeforeAway_ = ActivityCategory::Neutral;  // so coming back is not a "new" AI visit
     Clock::time_point lastSampleAt_{};
     bool budgetExceededEmitted_ = false;
+
+    // The detected AI visit we are still inside (an index into summary_.aiLog), and the time spent in it so far,
+    // kept at full clock precision like spent_.
+    int openVisit_ = -1;
+    Clock::duration openVisitSpent_{};
 };
 
 }  // namespace focus

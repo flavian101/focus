@@ -169,3 +169,215 @@ TEST_CASE("away is ignored while paused") {
     h.sm.recordAway(300s, t0 + 400s);
     CHECK(h.sm.current().secondsIn(ActivityCategory::Away) == 0);
 }
+
+// ---------------------------------------------------------------------------------- planned AI mode
+
+namespace {
+SessionPlan planWith(AiMode mode, std::optional<int> budget = 3) {
+    SessionPlan p = plan(10min, budget);
+    p.aiMode      = mode;
+    return p;
+}
+}  // namespace
+
+TEST_CASE("ai mode: the default is Assisted and keeps the budget the user chose") {
+    Harness h;
+    h.sm.start(plan(10min, 4), t0);
+    CHECK(h.sm.current().aiMode == AiMode::Assisted);
+    CHECK(h.sm.current().aiBudget == 4);
+}
+
+TEST_CASE("ai mode: a Solo session has a budget of zero, so the first AI visit raises the warning") {
+    Harness h;
+    h.sm.start(planWith(AiMode::Solo, 5), t0);     // whatever budget was passed, Solo means none
+    CHECK(h.sm.current().aiBudget == 0);
+    CHECK(h.count(Type::AiBudgetExceeded) == 0);
+    h.sm.recordActivity(ActivityCategory::AiAssistant, t0 + 10s);
+    CHECK(h.count(Type::AiBudgetExceeded) == 1);
+}
+
+TEST_CASE("ai mode: a Throughout session has no limit and never warns, however much AI is used") {
+    Harness h;
+    h.sm.start(planWith(AiMode::Throughout, 1), t0);
+    CHECK_FALSE(h.sm.current().aiBudget.has_value());
+    for (int i = 0; i < 6; ++i) h.sm.logManualAiUse(t0 + std::chrono::seconds(i));
+    CHECK(h.count(Type::AiBudgetExceeded) == 0);
+    CHECK(h.sm.current().aiTotal() == 6);          // it is still recorded, just not policed
+}
+
+// ---------------------------------------------------------------------------------- the visit log
+
+TEST_CASE("ai log: a detected visit records when it began and how long it lasted") {
+    Harness h;
+    h.sm.start(plan(), t0);
+    h.sm.recordActivity(ActivityCategory::Focus, t0 + 5s);
+    h.sm.recordActivity(ActivityCategory::AiAssistant, t0 + 60s);   // switched into the AI tool at 1:00
+    h.sm.recordActivity(ActivityCategory::AiAssistant, t0 + 100s);
+    h.sm.recordActivity(ActivityCategory::Focus, t0 + 150s);        // and left at 2:30
+
+    const auto& log = h.sm.current().aiLog;
+    REQUIRE(log.size() == 1);
+    CHECK(log[0].source == AiVisitSource::Detected);
+    CHECK(log[0].offsetSeconds == 60);
+    CHECK(log[0].durationSeconds == 90);
+    CHECK(h.sm.current().firstAiSeconds == 60);
+}
+
+TEST_CASE("ai log: the duration keeps growing while you are still in the AI tool") {
+    Harness h;
+    h.sm.start(plan(), t0);
+    h.sm.recordActivity(ActivityCategory::AiAssistant, t0 + 10s);
+    h.sm.recordActivity(ActivityCategory::AiAssistant, t0 + 70s);
+    CHECK(h.sm.current().aiLog.at(0).durationSeconds == 60);
+    h.sm.recordActivity(ActivityCategory::AiAssistant, t0 + 130s);
+    CHECK(h.sm.current().aiLog.at(0).durationSeconds == 120);
+}
+
+TEST_CASE("ai log: two visits are two entries, and the first AI time is that of the first") {
+    Harness h;
+    h.sm.start(plan(), t0);
+    h.sm.recordActivity(ActivityCategory::Focus, t0 + 5s);
+    h.sm.recordActivity(ActivityCategory::AiAssistant, t0 + 30s);
+    h.sm.recordActivity(ActivityCategory::Focus, t0 + 60s);
+    h.sm.recordActivity(ActivityCategory::AiAssistant, t0 + 200s);
+    h.sm.recordActivity(ActivityCategory::Focus, t0 + 230s);
+
+    const auto& log = h.sm.current().aiLog;
+    REQUIRE(log.size() == 2);
+    CHECK(log[0].offsetSeconds == 30);
+    CHECK(log[0].durationSeconds == 30);
+    CHECK(log[1].offsetSeconds == 200);
+    CHECK(log[1].durationSeconds == 30);
+    CHECK(h.sm.current().firstAiSeconds == 30);
+}
+
+TEST_CASE("ai log: a manual log has a moment but no duration") {
+    Harness h;
+    h.sm.start(plan(), t0);
+    h.sm.logManualAiUse(t0 + 90s);
+    const auto& log = h.sm.current().aiLog;
+    REQUIRE(log.size() == 1);
+    CHECK(log[0].source == AiVisitSource::Manual);
+    CHECK(log[0].offsetSeconds == 90);
+    CHECK(log[0].durationSeconds == 0);        // we cannot see how long it was
+    CHECK(h.sm.current().firstAiSeconds == 90);
+}
+
+TEST_CASE("ai log: the offset does not count time the session was paused") {
+    Harness h;
+    h.sm.start(plan(), t0);
+    h.sm.pause(t0 + 60s);
+    h.sm.resume(t0 + 360s);                    // five minutes paused
+    h.sm.logManualAiUse(t0 + 390s);            // 30 s of real work after resuming
+    CHECK(h.sm.current().aiLog.at(0).offsetSeconds == 90);   // 60 s before the pause + 30 s after
+}
+
+TEST_CASE("ai log: a manual log in the middle of a detected visit does not steal its time") {
+    Harness h;
+    h.sm.start(plan(), t0);
+    h.sm.recordActivity(ActivityCategory::AiAssistant, t0 + 10s);
+    h.sm.logManualAiUse(t0 + 40s);
+    h.sm.recordActivity(ActivityCategory::AiAssistant, t0 + 70s);
+    h.sm.recordActivity(ActivityCategory::Focus, t0 + 100s);
+
+    const auto& log = h.sm.current().aiLog;
+    REQUIRE(log.size() == 2);
+    CHECK(log[0].source == AiVisitSource::Detected);
+    CHECK(log[0].durationSeconds == 90);       // 10 s .. 100 s, all inside the AI tool
+    CHECK(log[1].source == AiVisitSource::Manual);
+    CHECK(log[1].durationSeconds == 0);
+}
+
+TEST_CASE("ai log: stepping away mid-visit takes the idle stretch out of the visit, and coming back is not a new visit") {
+    Harness h;
+    h.sm.start(plan(20min), t0);
+    h.sm.recordActivity(ActivityCategory::AiAssistant, t0 + 10s);
+    h.sm.recordActivity(ActivityCategory::AiAssistant, t0 + 70s);          // 60 s in the visit so far
+    h.sm.recordAway(300s, t0 + 370s);                                      // idle for 5 minutes: only 60 s were real
+    h.sm.recordActivity(ActivityCategory::AiAssistant, t0 + 400s);         // back in the same AI window
+
+    const auto& log = h.sm.current().aiLog;
+    REQUIRE(log.size() == 1);                                              // still one visit
+    CHECK(h.sm.current().aiVisits == 1);
+    CHECK(log[0].durationSeconds == 60);                                   // 10 s..70 s was real; the idle five minutes are not in it
+}
+
+TEST_CASE("ai log: finishing the session closes the visit in progress") {
+    Harness h;
+    h.sm.start(plan(1min), t0);
+    h.sm.recordActivity(ActivityCategory::AiAssistant, t0 + 10s);
+    h.sm.tick(t0 + 60s);                                                   // time is up while still in the AI tool
+    REQUIRE(h.sm.current().aiLog.size() == 1);
+    CHECK(h.sm.current().aiLog[0].durationSeconds == 50);
+    CHECK(h.sm.current().outcome == SessionOutcome::Completed);
+}
+
+TEST_CASE("ai log: a session with no AI has no log and no first-AI time") {
+    Harness h;
+    h.sm.start(plan(), t0);
+    h.sm.recordActivity(ActivityCategory::Focus, t0 + 30s);
+    CHECK(h.sm.current().aiLog.empty());
+    CHECK_FALSE(h.sm.current().firstAiSeconds.has_value());
+}
+
+// ---------------------------------------------------------------------------------- "did that help?"
+
+TEST_CASE("ai rating: there is nothing to ask until a visit is over") {
+    Harness h;
+    h.sm.start(plan(), t0);
+    CHECK_FALSE(h.sm.aiRatingPending());                                   // no visit yet
+    h.sm.recordActivity(ActivityCategory::AiAssistant, t0 + 10s);
+    CHECK_FALSE(h.sm.aiRatingPending());                                   // still inside the AI tool
+    CHECK_FALSE(h.sm.rateLastAiVisit(AiRating::Helped));
+    h.sm.recordActivity(ActivityCategory::Focus, t0 + 40s);
+    CHECK(h.sm.aiRatingPending());                                         // now you can say how it went
+}
+
+TEST_CASE("ai rating: a manual log can be rated straight away") {
+    Harness h;
+    h.sm.start(plan(), t0);
+    h.sm.logManualAiUse(t0 + 20s);
+    CHECK(h.sm.aiRatingPending());
+    CHECK(h.sm.rateLastAiVisit(AiRating::Partly));
+    CHECK(h.sm.current().aiLog.at(0).rating == AiRating::Partly);
+    CHECK_FALSE(h.sm.aiRatingPending());
+}
+
+TEST_CASE("ai rating: it rates the latest visit once, and never to 'unrated'") {
+    Harness h;
+    h.sm.start(plan(), t0);
+    h.sm.recordActivity(ActivityCategory::AiAssistant, t0 + 10s);
+    h.sm.recordActivity(ActivityCategory::Focus, t0 + 30s);
+    CHECK_FALSE(h.sm.rateLastAiVisit(AiRating::Unrated));                  // not a rating
+    CHECK(h.sm.rateLastAiVisit(AiRating::No));
+    CHECK_FALSE(h.sm.rateLastAiVisit(AiRating::Helped));                   // already answered: no second go
+    CHECK(h.sm.current().aiLog.at(0).rating == AiRating::No);
+}
+
+TEST_CASE("ai rating: an unanswered question leaves the visit unrated, and a new visit asks again") {
+    Harness h;
+    h.sm.start(plan(), t0);
+    h.sm.recordActivity(ActivityCategory::AiAssistant, t0 + 10s);
+    h.sm.recordActivity(ActivityCategory::Focus, t0 + 30s);                // never answered
+    h.sm.recordActivity(ActivityCategory::AiAssistant, t0 + 100s);
+    CHECK_FALSE(h.sm.aiRatingPending());                                   // inside the second visit now
+    h.sm.recordActivity(ActivityCategory::Focus, t0 + 130s);
+    CHECK(h.sm.rateLastAiVisit(AiRating::Helped));                         // rates the second one
+    CHECK(h.sm.current().aiLog.at(0).rating == AiRating::Unrated);         // the first stays unknown, not bad
+    CHECK(h.sm.current().aiLog.at(1).rating == AiRating::Helped);
+}
+
+TEST_CASE("ai rating: nothing can be rated when no session is running") {
+    Harness h;
+    CHECK_FALSE(h.sm.aiRatingPending());
+    CHECK_FALSE(h.sm.rateLastAiVisit(AiRating::Helped));
+}
+
+TEST_CASE("ai names round-trip, and an unknown name is rejected") {
+    for (auto m : {AiMode::Solo, AiMode::Assisted, AiMode::Throughout}) CHECK(parseAiMode(aiModeName(m)) == m);
+    for (auto r : {AiRating::Unrated, AiRating::Helped, AiRating::Partly, AiRating::No}) CHECK(parseAiRating(aiRatingName(r)) == r);
+    for (auto s : {AiVisitSource::Detected, AiVisitSource::Manual}) CHECK(parseAiSource(aiSourceName(s)) == s);
+    CHECK_FALSE(parseAiMode("always").has_value());
+    CHECK_FALSE(parseAiRating("great").has_value());
+    CHECK_FALSE(parseAiSource("telepathy").has_value());
+}
