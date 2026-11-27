@@ -3,6 +3,7 @@ add_executable(focus_tests
   test_activity_classifier.cpp
   test_activity_tracker.cpp
   test_day_summary.cpp
+  test_doom_scroll.cpp
   test_controller.cpp
   test_day_plan.cpp
   test_scheduler.cpp
