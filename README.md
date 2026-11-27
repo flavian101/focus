@@ -5,10 +5,14 @@ A native Windows (C++20) app that helps you **focus**, notice how you **feel**, 
 
 Each session is a small contract with yourself:
 
-1. Say *what* you will get done and *what you will try on your own first*.
+1. Say *what* you will get done, *what you will try on your own first*, and *what you plan for
+   AI*: **Solo** (none), **AI when stuck** (on your own first, within a budget; the default) or
+   **AI throughout** (AI is how this session works).
 2. Do a 10-second mood/energy check-in.
 3. Work. Focus watches which kind of window is in front (editor, distraction, AI assistant),
-   counts AI visits against your budget, and nudges you with a notification when you go over.
+   counts AI visits against your plan, and nudges you with a notification when you go over: a
+   solo session warns on the first visit, a budgeted one when the budget is used up, and an
+   AI-throughout session records visits without nagging.
    Time with no keyboard/mouse input for 5 minutes is counted as "away", not focus, and
    Eye Care (every 20 min) and Stretch (45 min) reminders pop up while you work. Water and meals are
    handled all day by the Qt app (see below).
@@ -44,7 +48,9 @@ If your network blocks sqlite.org, install SQLite another way (e.g. vcpkg) and c
 - **Today**: plan your day. Add tasks with a priority (Must / Should / Could) and a time estimate;
   you get at most 3 Musts, because if everything is a must, nothing is. Tick tasks off, drop them,
   or press Focus to start a session on one: its time is added to the task, and the check-in offers
-  to mark it done. Unfinished tasks from earlier days can be carried over in one click.
+  to mark it done. Each task also carries a plan for AI (click the chip to cycle solo, AI when
+  stuck, AI throughout) that its sessions start from, and shows how much of its time went to AI.
+  Unfinished tasks from earlier days can be carried over in one click.
 - **Health**: water and meals, all day while Focus runs in the tray (even with the window closed).
   Water is a *pace*, not a timer: pick a daily goal and you are nudged only when you fall behind the
   pace for your waking day, never right after logging a glass. Meals use windows (breakfast, lunch,
@@ -73,9 +79,16 @@ If your network blocks sqlite.org, install SQLite another way (e.g. vcpkg) and c
 - On the Activity tab you can **click an app to correct its category** ("this app is Focus"). The
   correction applies from then on and re-labels today's recorded time. For a browser it only changes
   the default, so an AI chat or a video feed in a tab is still recognised.
-- **Insights**: animated summary cards and a weekly chart, with recent sessions and AI use.
-- A live session screen with a progress ring and AI-budget tracker, a check-in sheet, a tray icon,
-  and light/dark themes with a choice of accent colours.
+- **Insights**: animated summary cards and a weekly chart, with recent sessions and AI use. The AI
+  cards show how long you work on your own before asking (and how often that was long enough), how
+  often AI helped, and a one-line read of the week: solo sessions that used AI, back-to-back
+  asking, reaching for AI early, visits that mostly did not help.
+- **AI visits** are kept one by one: when each began, how long it lasted, and whether it helped.
+  After a visit a one-tap "Did that help?" appears; it is optional, and an unanswered one means
+  *unknown*, never "bad". Only when and for how long are kept, never what was asked or answered.
+  Sessions recorded before this existed have no visit history and are shown as unknown, not guessed.
+- A live session screen with a progress ring and an AI tracker that follows the plan, a check-in
+  sheet, a tray icon, and light/dark themes with a choice of accent colours.
 
 1. Install Qt 6 with the Qt Online Installer and tick **Qt 6.x > MSVC 2022 64-bit**
    (that kit works with Visual Studio 2026).
