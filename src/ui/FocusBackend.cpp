@@ -94,6 +94,11 @@ QString FocusBackend::remainingText() const { return formatClock(snap_.remaining
 double FocusBackend::progress() const { return snap_.progress; }
 int FocusBackend::aiUsed() const { return snap_.aiUsed; }
 int FocusBackend::aiBudget() const { return snap_.aiBudget.value_or(-1); }
+QString FocusBackend::aiMode() const {
+    const auto name = focus::aiModeName(snap_.aiMode);
+    return QString::fromUtf8(name.data(), static_cast<int>(name.size()));
+}
+bool FocusBackend::aiRatingPending() const { return snap_.aiRatingPending; }
 bool FocusBackend::present() const { return snap_.present; }
 
 QVariantList FocusBackend::categories() const {
@@ -156,11 +161,12 @@ void FocusBackend::setAccent(const QString& color) {
 // ------------------------------------------------------------------------------- commands
 
 bool FocusBackend::startSession(const QString& goal, const QString& approach, int minutes, int aiBudget,
-                                int mood, int energy, const QString& tag, int taskId) {
+                                const QString& aiMode, int mood, int energy, const QString& tag, int taskId) {
     focus::SessionPlan plan;
     plan.goal     = goal.trimmed().toStdString();
     plan.approach = approach.trimmed().toStdString();
     plan.duration = std::chrono::minutes(std::clamp(minutes, 1, 240));
+    plan.aiMode   = focus::parseAiMode(aiMode.toStdString()).value_or(focus::AiMode::Assisted);
     if (aiBudget >= 0) plan.aiBudget = aiBudget;
     if (taskId > 0) plan.taskId = taskId;
 
@@ -231,6 +237,24 @@ QString FocusBackend::addTask(const QString& title, int priority, int minutes) {
     return message;
 }
 
+bool FocusBackend::rateLastAiVisit(const QString& rating) {
+    const auto parsed = focus::parseAiRating(rating.toStdString());
+    if (!parsed) return false;
+    const bool ok = controller_->rateLastAiVisit(*parsed);
+    refreshSnapshot();
+    if (ok) refreshStats();
+    return ok;
+}
+
+void FocusBackend::cycleTaskAiMode(int taskId) {
+    const auto task = controller_->task(taskId);
+    if (!task) return;
+    using focus::AiMode;
+    const AiMode next = task->aiMode == AiMode::Solo ? AiMode::Assisted : task->aiMode == AiMode::Assisted ? AiMode::Throughout : AiMode::Solo;
+    controller_->setTaskAiMode(taskId, next);
+    refreshTasks();
+}
+
 // Must -> Should -> Could -> Must. If the next step is refused (the must-do limit), try the one after it.
 QString FocusBackend::cyclePriority(int taskId) {
     int current = 0;
@@ -289,6 +313,10 @@ void FocusBackend::refreshTasks() {
                                                                static_cast<int>(focus::priorityLabel(t.priority).size()));
         m[QStringLiteral("estimate")]      = t.estimateMinutes;
         m[QStringLiteral("actualMinutes")] = static_cast<int>(t.actualSeconds / 60);
+        const auto mode = focus::aiModeName(t.aiMode);
+        m[QStringLiteral("aiMode")]        = QString::fromUtf8(mode.data(), static_cast<int>(mode.size()));
+        // How much of the time on this task went to AI tools; -1 until there is time to measure it against.
+        m[QStringLiteral("aiPercent")]     = t.actualSeconds > 0 ? static_cast<int>((t.aiSeconds * 100 + t.actualSeconds / 2) / t.actualSeconds) : -1;
         m[QStringLiteral("done")]          = t.status == focus::TaskStatus::Done;
         m[QStringLiteral("dropped")]       = t.status == focus::TaskStatus::Dropped;
         tasks_.push_back(m);
@@ -568,6 +596,19 @@ void FocusBackend::refreshStats() {
     m[QStringLiteral("moodBefore")]   = r.avgMoodBefore.value_or(0.0);
     m[QStringLiteral("moodAfter")]    = r.avgMoodAfter.value_or(0.0);
     m[QStringLiteral("moodChange")]   = r.avgMoodChange.value_or(0.0);
+    // AI versus solo, over the same 7 days. -1 means "not enough to say", so the page can show a dash.
+    const auto ai = controller_->aiReport(7);
+    m[QStringLiteral("aiSessionsWithAi")]  = ai.sessionsWithAi;
+    m[QStringLiteral("aiAssistedWithAi")]  = ai.assistedWithAi;
+    m[QStringLiteral("aiSoloFirstMet")]    = ai.soloFirstMet;
+    m[QStringLiteral("aiAvgWaitMinutes")]  = ai.avgSoloFirstMinutes.value_or(-1.0);
+    m[QStringLiteral("aiRated")]           = ai.rated;
+    m[QStringLiteral("aiHelpedPercent")]   = ai.helpedShare ? *ai.helpedShare * 100.0 : -1.0;
+    m[QStringLiteral("aiRapidFire")]       = ai.count(focus::AiPattern::RapidFire);
+    m[QStringLiteral("aiSoloBroken")]      = ai.count(focus::AiPattern::SoloBroken);
+    m[QStringLiteral("aiEarly")]           = ai.count(focus::AiPattern::AiEarly);
+    m[QStringLiteral("aiUnhelpful")]       = ai.count(focus::AiPattern::Unhelpful);
+    m[QStringLiteral("aiUnknownHistory")]  = ai.unknownHistory;
     QStringList tags;
     for (const auto& [tag, count] : r.topTags) tags << QStringLiteral("%1 (%2)").arg(QString::fromStdString(tag)).arg(count);
     m[QStringLiteral("tags")] = tags.join(QStringLiteral(", "));
@@ -600,6 +641,8 @@ void FocusBackend::refreshStats() {
         d[QStringLiteral("completed")] = s.outcome == focus::SessionOutcome::Completed;
         d[QStringLiteral("aiVisits")]  = s.aiTotal();
         d[QStringLiteral("overBudget")] = s.aiBudget.has_value() && s.aiTotal() > *s.aiBudget;
+        const auto mode = focus::aiModeName(s.aiMode);
+        d[QStringLiteral("aiMode")]     = QString::fromUtf8(mode.data(), static_cast<int>(mode.size()));
         recent_.push_back(d);
     }
     emit statsChanged();

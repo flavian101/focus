@@ -167,6 +167,7 @@ Item {
                     onToggled: (id, done) => backend.setTaskDone(id, done)
                     onFocusRequested: (id, title, minutes) => root.focusTask(id, title, minutes)
                     onPriorityClicked: (id) => { root.error = backend.cyclePriority(id) }
+                    onAiModeClicked: (id) => backend.cycleTaskAiMode(id)
                     onDropRequested: (id) => backend.dropTask(id)
                     onRestoreRequested: (id) => backend.restoreTask(id)
                 }

@@ -2,12 +2,15 @@ import QtQuick
 import QtQuick.Controls.Basic
 import FocusUi
 
-// The "contract" for a session: what, how you will start on your own, how long, and how much AI.
+// The "contract" for a session: what, how you will start on your own, how long, and what you plan for AI.
 Sheet {
     id: root
     panelWidth: 560
     property bool unlimited: false
     property int budget: 3
+    property string aiMode: "assisted"  // solo | assisted | throughout: what you PLAN for AI in this session
+    readonly property var aiModes: [{ key: "solo", label: "Solo" }, { key: "assisted", label: "AI when stuck" },
+                                    { key: "throughout", label: "AI throughout" }]
     property string error: ""
     property int taskId: 0  // the planned task this session works on (0 = none)
     onDismissed: open = false
@@ -22,6 +25,10 @@ Sheet {
     function openFor(id, title, estimateMinutes) {
         reset()
         taskId = id
+        // A task can say what you plan for AI ("no AI for this one"); the session starts from that plan.
+        for (var i = 0; i < backend.tasks.length; ++i) {
+            if (backend.tasks[i].taskId === id) aiMode = backend.tasks[i].aiMode
+        }
         goal.text = title
         length.value = Math.max(5, Math.min(120, Math.round(estimateMinutes / 5) * 5))
         open = true
@@ -29,6 +36,7 @@ Sheet {
 
     function reset() {
         taskId = 0
+        aiMode = "assisted"
         goal.text = ""
         approach.text = ""
         tag.text = ""
@@ -47,8 +55,31 @@ Sheet {
         Txt { text: "What will you get done?"; dim: true; size: 13 }
         Field { id: goal; width: parent.width; placeholderText: "Be specific, e.g. finish the login endpoint" }
 
-        Txt { text: "What will you try on your own first, before asking AI?"; dim: true; size: 13 }
-        Field { id: approach; width: parent.width; placeholderText: "e.g. read the error, reproduce it, check the docs" }
+        Row {
+            spacing: 8
+            Txt { anchors.verticalCenter: parent.verticalCenter; width: 70 - 8; text: "AI plan"; dim: true; size: 13 }
+            Repeater {
+                model: root.aiModes
+                delegate: PillButton {
+                    required property var modelData
+                    text: modelData.label
+                    primary: root.aiMode === modelData.key
+                    onClicked: root.aiMode = modelData.key
+                }
+            }
+        }
+        Txt {
+            width: parent.width; wrapMode: Text.Wrap; dim: true; size: 12
+            text: root.aiMode === "solo" ? "No AI planned. If you reach for it anyway, you will be told, and it is noted."
+                : root.aiMode === "throughout" ? "AI is part of how this session works: no budget and no nudges. Visits are still recorded."
+                : "Work on your own first, and ask AI when you are really stuck, within a budget."
+        }
+
+        Txt { text: root.aiMode === "throughout" ? "How will you use AI, and what will you do yourself?"
+                                                  : "What will you try on your own first, before asking AI?"; dim: true; size: 13 }
+        Field { id: approach; width: parent.width
+                placeholderText: root.aiMode === "throughout" ? "e.g. AI drafts, I review and decide every change"
+                                                              : "e.g. read the error, reproduce it, check the docs" }
 
         Row {
             spacing: 16
@@ -76,6 +107,7 @@ Sheet {
         }
 
         Row {
+            visible: root.aiMode === "assisted"   // Solo has no budget, and Throughout has no limit
             spacing: 12
             Txt { anchors.verticalCenter: parent.verticalCenter; width: 70 + 4; text: "AI budget"; dim: true; size: 13 }
             PillButton { text: "−"; enabled: !root.unlimited && root.budget > 0; onClicked: root.budget-- }
@@ -116,7 +148,7 @@ Sheet {
                 enabled: goal.text.trim() !== "" && approach.text.trim() !== ""
                 onClicked: {
                     var ok = backend.startSession(goal.text, approach.text, length.value,
-                                                  root.unlimited ? -1 : root.budget, mood.value, energy.value, tag.text, root.taskId)
+                                                  root.unlimited ? -1 : root.budget, root.aiMode, mood.value, energy.value, tag.text, root.taskId)
                     if (ok) { root.open = false; root.reset() }
                     else root.error = "Could not start. A session may already be running."
                 }

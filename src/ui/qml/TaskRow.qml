@@ -12,12 +12,15 @@ Item {
     required property string priorityLabel
     required property int estimate
     required property int actualMinutes
+    required property string aiMode  // solo | assisted | throughout: what you plan for AI on this task
+    required property int aiPercent  // share of the time on this task spent in AI tools; -1 = nothing to measure yet
     required property bool done
     required property bool dropped
 
     signal toggled(int taskId, bool done)
     signal focusRequested(int taskId, string title, int minutes)
     signal priorityClicked(int taskId)
+    signal aiModeClicked(int taskId)
     signal dropRequested(int taskId)
     signal restoreRequested(int taskId)
 
@@ -98,8 +101,22 @@ Item {
                 MouseArea { anchors.fill: parent; enabled: !row.finished; cursorShape: Qt.PointingHandCursor
                             onClicked: row.priorityClicked(row.taskId) }
             }
+            // What you plan for AI on this task. Click to change it; a session started from the task begins with it.
+            Rectangle {
+                height: 20; width: aiChipLabel.implicitWidth + 20; radius: 10
+                color: "transparent"
+                border.width: 1
+                border.color: row.aiMode === "assisted" ? Theme.border : Theme.cAi
+                opacity: row.finished ? 0.45 : 1
+                Txt { id: aiChipLabel; anchors.centerIn: parent; size: 11; strong: row.aiMode !== "assisted"
+                      text: row.aiMode === "solo" ? "Solo" : row.aiMode === "throughout" ? "AI throughout" : "AI when stuck"
+                      color: row.aiMode === "assisted" ? Theme.textDim : Theme.cAi }
+                MouseArea { anchors.fill: parent; enabled: !row.finished; cursorShape: Qt.PointingHandCursor
+                            onClicked: row.aiModeClicked(row.taskId) }
+            }
             Txt {
-                text: row.actualMinutes > 0 ? row.actualMinutes + " of " + row.estimate + " min" : row.estimate + " min"
+                text: (row.actualMinutes > 0 ? row.actualMinutes + " of " + row.estimate + " min" : row.estimate + " min")
+                      + (row.aiPercent > 0 ? " · " + row.aiPercent + "% AI" : "")
                 dim: true; size: 12
                 anchors.verticalCenter: parent.verticalCenter
             }

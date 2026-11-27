@@ -16,6 +16,7 @@
 #include "core/ActivitySource.h"
 #include "storage/ActivityRepository.h"
 #include "storage/CheckInRepository.h"
+#include "storage/AiVisitRepository.h"
 #include "storage/SessionRepository.h"
 #include "storage/TaskRepository.h"
 
@@ -49,17 +50,19 @@ void seedHistory(focus::Database& db) {
     focus::CheckInRepository checkIns(db);
     const std::int64_t now = std::time(nullptr);
 
-    struct Row { int daysAgo; int hour; const char* goal; int active; bool done; int ai; int budget; int focusPct; int mood0, mood1; const char* tag; };
+    // mode: 0 solo, 1 assisted, 2 throughout. firstAi / gap are seconds: when the first AI visit began and how far apart they were.
+    struct Row { int daysAgo; int hour; const char* goal; int active; bool done; int ai; int budget; int focusPct; int mood0, mood1; const char* tag;
+                 int mode; int firstAi; int gap; };
     const Row rows[] = {
-        {6, 9,  "Refactor the auth module",     25, true,  1, 3, 80, 3, 4, "calm"},
-        {5, 14, "Write unit tests for billing", 25, true,  2, 3, 70, 2, 4, "stuck"},
-        {5, 16, "Fix the flaky CI job",         12, false, 4, 2, 40, 2, 2, "anxious"},
-        {4, 10, "Read the Spring Security docs", 25, true, 0, 3, 90, 3, 5, "curious"},
-        {3, 11, "Angular form validation",      25, true,  3, 3, 60, 3, 4, "stuck"},
-        {2, 15, "Design the dashboard layout",  50, true,  1, 4, 85, 4, 5, "calm"},
-        {1, 9,  "Implement CheckIn storage",    25, true,  2, 3, 75, 3, 4, "focused"},
-        {1, 13, "Debug the null pointer crash", 18, false, 5, 2, 35, 2, 3, "stuck"},
-        {0, 8,  "Plan the week",                25, true,  0, 3, 92, 4, 5, "calm"},
+        {6, 9,  "Refactor the auth module",     25, true,  1, 3, 80, 3, 4, "calm",    1, 640, 0},
+        {5, 14, "Write unit tests for billing", 25, true,  2, 3, 70, 2, 4, "stuck",   1, 520, 400},
+        {5, 16, "Fix the flaky CI job",         12, false, 4, 2, 40, 2, 2, "anxious", 1, 60,  45},
+        {4, 10, "Read the Spring Security docs", 25, true, 0, 3, 90, 3, 5, "curious", 0, 0,   0},
+        {3, 11, "Angular form validation",      25, true,  3, 3, 60, 3, 4, "stuck",   1, 330, 300},
+        {2, 15, "Design the dashboard layout",  50, true,  1, 4, 85, 4, 5, "calm",    2, 30,  0},
+        {1, 9,  "Implement CheckIn storage",    25, true,  2, 3, 75, 3, 4, "focused", 1, 700, 420},
+        {1, 13, "Debug the null pointer crash", 18, false, 5, 2, 35, 2, 3, "stuck",   1, 100, 60},
+        {0, 8,  "Plan the week",                25, true,  0, 3, 92, 4, 5, "calm",    0, 0,   0},
     };
     for (const auto& r : rows) {
         focus::SessionSummary s;
@@ -70,8 +73,10 @@ void seedHistory(focus::Database& db) {
         s.startedAt      = now - r.daysAgo * 86400 - r.hour * 600;
         s.endedAt        = s.startedAt + s.activeSeconds;
         s.outcome        = r.done ? focus::SessionOutcome::Completed : focus::SessionOutcome::Abandoned;
-        s.aiBudget       = r.budget;
+        s.aiBudget       = r.mode == 0 ? std::optional<int>(0) : r.mode == 2 ? std::nullopt : std::optional<int>(r.budget);
+        s.aiMode         = static_cast<focus::AiMode>(r.mode);
         s.aiVisits       = r.ai;
+        if (r.ai > 0) s.firstAiSeconds = r.firstAi;
         const std::int64_t total = s.activeSeconds;
         using C = focus::ActivityCategory;
         auto at = [&](C c) -> std::int64_t& { return s.secondsByCategory[static_cast<std::size_t>(c)]; };
@@ -79,6 +84,20 @@ void seedHistory(focus::Database& db) {
         at(C::AiAssistant) = total * std::min(r.ai * 6, 30) / 100;
         at(C::Neutral)     = total - at(C::Focus) - at(C::AiAssistant);
         const auto id = sessions.insert(s);
+
+        // The visits behind the count: when each began, how long it lasted, and whether it helped. Sessions that went
+        // well say so; the stuck ones are mixed; the last visit of some sessions is left unrated, as it often is.
+        std::vector<focus::AiVisit> visits;
+        for (int i = 0; i < r.ai; ++i) {
+            focus::AiVisit v;
+            v.offsetSeconds   = r.firstAi + i * (r.gap + 40);
+            v.durationSeconds = 40;
+            v.rating = r.mood1 > r.mood0 + 0 && r.mood1 >= 4 ? focus::AiRating::Helped
+                       : (i % 2 == 0 ? focus::AiRating::No : focus::AiRating::Partly);
+            if (i == r.ai - 1 && r.daysAgo % 2 == 0) v.rating = focus::AiRating::Unrated;
+            visits.push_back(v);
+        }
+        focus::AiVisitRepository(db).insertAll(id, visits);
 
         focus::CheckIn before, after;
         before.sessionId = after.sessionId = id;
@@ -112,7 +131,7 @@ void seedPlan(focus::Database& db) {
     add("Write the release notes",        P::Must,   45, yesterday, S::Todo);
     add("Finish the login endpoint",      P::Must,   60, today,     S::Todo);
     add("Write unit tests for billing",   P::Must,   45, today,     S::Done);
-    add("Read the Spring Security docs",  P::Should, 30, today,     S::Todo);
+    tasks.setAiMode(add("Read the Spring Security docs", P::Should, 30, today, S::Todo), focus::AiMode::Solo);  // learning it: no AI
     add("Reply to emails",                P::Could,  20, today,     S::Todo);
     add("Rename the old config keys",     P::Could,  15, today,     S::Dropped);
 }
@@ -377,20 +396,26 @@ int runSelfTest(QApplication&, const QString& screenshotDir) {
     wait(800);
     shot(window, screenshotDir, "4-start-sheet");
 
-    check(!backend.startSession(QString(), QStringLiteral("x"), 25, 3, 3, 3, QString()), "a session without a goal is refused");
-    check(backend.startSession(QStringLiteral("Finish the login endpoint"), QStringLiteral("Sketch it on paper"), 25, 3, 2, 4,
-                               QStringLiteral("eager"), loginId),
+    check(!backend.startSession(QString(), QStringLiteral("x"), 25, 3, QStringLiteral("assisted"), 3, 3, QString()),
+          "a session without a goal is refused");
+    check(backend.startSession(QStringLiteral("Finish the login endpoint"), QStringLiteral("Sketch it on paper"), 25, 3,
+                               QStringLiteral("assisted"), 2, 4, QStringLiteral("eager"), loginId),
           "session starts, linked to the task");
     wait(900);
     check(backend.phase() == QLatin1String("focusing"), "phase is focusing");
 
+    check(backend.aiMode() == QLatin1String("assisted"), "the session's AI plan is shown");
     backend.advanceClockForTesting(9 * 60 + 20);
     backend.logAiUse();
     backend.logAiUse();
     backend.tickNow();
     wait(1400);
     check(backend.aiUsed() == 2, "AI uses are counted");
+    check(backend.aiRatingPending(), "after an AI visit the session asks whether it helped");
     shot(window, screenshotDir, "5-session");
+    check(backend.rateLastAiVisit(QStringLiteral("helped")) && !backend.aiRatingPending(), "one tap answers it");
+    check(!backend.rateLastAiVisit(QStringLiteral("great")), "an unknown answer is refused");
+    wait(300);
 
     backend.advanceClockForTesting(20 * 60);  // past the end of the 25 minute session
     backend.tickNow();

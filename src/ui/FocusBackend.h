@@ -26,6 +26,8 @@ class FocusBackend : public QObject {
     Q_PROPERTY(double progress READ progress NOTIFY changed)             // 0..1
     Q_PROPERTY(int aiUsed READ aiUsed NOTIFY changed)
     Q_PROPERTY(int aiBudget READ aiBudget NOTIFY changed)                // -1 = no limit
+    Q_PROPERTY(QString aiMode READ aiMode NOTIFY changed)                // solo | assisted | throughout: what was planned
+    Q_PROPERTY(bool aiRatingPending READ aiRatingPending NOTIFY changed) // an AI visit nobody has said "did that help?" about
     Q_PROPERTY(bool present READ present NOTIFY changed)
     Q_PROPERTY(QVariantList categories READ categories NOTIFY changed)   // [{key,label,seconds}]
     Q_PROPERTY(QVariantMap summary READ summary NOTIFY changed)          // the session that just ended
@@ -69,6 +71,8 @@ public:
     double progress() const;
     int aiUsed() const;
     int aiBudget() const;
+    QString aiMode() const;
+    bool aiRatingPending() const;
     bool present() const;
     QVariantList categories() const;
     QVariantMap summary() const;
@@ -92,13 +96,16 @@ public:
     void setDarkMode(bool dark);
     void setAccent(const QString& color);
 
-    // taskId 0 = not linked to a planned task
+    // taskId 0 = not linked to a planned task. aiMode is "solo", "assisted" or "throughout" (anything else means
+    // assisted); aiBudget only applies to "assisted".
     Q_INVOKABLE bool startSession(const QString& goal, const QString& approach, int minutes, int aiBudget,
-                                  int mood, int energy, const QString& tag, int taskId = 0);
+                                  const QString& aiMode, int mood, int energy, const QString& tag, int taskId = 0);
     Q_INVOKABLE void pause();
     Q_INVOKABLE void resume();
     Q_INVOKABLE void abandon();
     Q_INVOKABLE void logAiUse();
+    // "Did that AI visit help?" answer is "helped", "partly" or "no". Optional; false if there is nothing to rate.
+    Q_INVOKABLE bool rateLastAiVisit(const QString& rating);
     Q_INVOKABLE void submitCheckIn(int mood, int energy, const QString& tag);
     Q_INVOKABLE void skipCheckIn();
     Q_INVOKABLE void refreshStats();
@@ -106,6 +113,7 @@ public:
     // Plan commands. The ones that can be refused return the reason as text ("" = it worked).
     Q_INVOKABLE QString addTask(const QString& title, int priority, int minutes);
     Q_INVOKABLE QString cyclePriority(int taskId);
+    Q_INVOKABLE void cycleTaskAiMode(int taskId);  // solo -> assisted -> throughout -> solo
     Q_INVOKABLE void setTaskDone(int taskId, bool done);
     Q_INVOKABLE void dropTask(int taskId);
     Q_INVOKABLE void restoreTask(int taskId);

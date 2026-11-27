@@ -13,6 +13,8 @@ Item {
 
     readonly property bool paused: backend.phase === "paused"
     readonly property bool overBudget: backend.aiBudget >= 0 && backend.aiUsed > backend.aiBudget
+    readonly property bool solo: backend.aiMode === "solo"
+    readonly property bool throughout: backend.aiMode === "throughout"
     property int seenAi: 0
     readonly property var cats: backend.categories
     readonly property real totalSeconds: {
@@ -141,13 +143,15 @@ Item {
             }
 
             Card {
-                Layout.fillWidth: true; Layout.preferredHeight: 132
+                Layout.fillWidth: true; Layout.preferredHeight: 150
                 hoverable: false
                 enterDelay: 100
-                Txt { id: aiTitle; text: "AI budget"; strong: true; size: 16 }
+                Txt { id: aiTitle; text: root.solo ? "Solo session" : root.throughout ? "AI throughout" : "AI budget"; strong: true; size: 16 }
                 Txt {
                     anchors.right: parent.right
-                    text: backend.aiBudget < 0 ? backend.aiUsed + " visits, no limit set"
+                    text: root.solo ? (backend.aiUsed === 0 ? "no AI so far" : backend.aiUsed + (backend.aiUsed === 1 ? " AI visit" : " AI visits"))
+                        : root.throughout ? backend.aiUsed + (backend.aiUsed === 1 ? " visit" : " visits")
+                        : backend.aiBudget < 0 ? backend.aiUsed + " visits, no limit set"
                                                : backend.aiUsed + " of " + backend.aiBudget + " used"
                     color: root.overBudget ? Theme.bad : Theme.textDim; size: 13
                 }
@@ -156,7 +160,7 @@ Item {
                     anchors.top: aiTitle.bottom; anchors.topMargin: 16
                     spacing: 8
                     Repeater {
-                        model: backend.aiBudget < 0 ? 0 : Math.min(backend.aiBudget, 12)
+                        model: (root.solo || root.throughout || backend.aiBudget < 0) ? 0 : Math.min(backend.aiBudget, 12)
                         delegate: Rectangle {
                             required property int index
                             readonly property bool used: index < backend.aiUsed
@@ -171,11 +175,28 @@ Item {
                     }
                 }
                 Txt {
+                    visible: !backend.aiRatingPending
                     anchors.top: pips.bottom; anchors.topMargin: 12
                     width: parent.width; wrapMode: Text.Wrap
-                    text: root.overBudget ? "Over budget. Write down what you've tried. Is this a real blocker?"
-                                          : "Visits are counted when you switch to an AI window."
-                    dim: !root.overBudget; color: root.overBudget ? Theme.bad : Theme.textDim; size: 12
+                    text: root.solo && backend.aiUsed > 0 ? "You planned this one without AI. Write down what you are stuck on."
+                        : root.solo ? "No AI planned. If you reach for it, it is noted."
+                        : root.throughout ? "AI is the plan here, so visits are recorded, not counted against you."
+                        : root.overBudget ? "Over budget. Write down what you've tried. Is this a real blocker?"
+                        : "Visits are counted when you switch to an AI window."
+                    dim: !(root.overBudget || (root.solo && backend.aiUsed > 0))
+                    color: (root.overBudget || (root.solo && backend.aiUsed > 0)) ? Theme.bad : Theme.textDim; size: 12
+                }
+
+                // "Did that help?" One tap, optional: ignoring it leaves the visit unrated, which means unknown, not bad.
+                Row {
+                    id: rate
+                    visible: backend.aiRatingPending
+                    anchors.bottom: parent.bottom
+                    spacing: 8
+                    Txt { anchors.verticalCenter: parent.verticalCenter; text: "Did that help?"; dim: true; size: 12; rightPadding: 4 }
+                    PillButton { implicitHeight: 30; text: "Yes"; onClicked: backend.rateLastAiVisit("helped") }
+                    PillButton { implicitHeight: 30; text: "Partly"; onClicked: backend.rateLastAiVisit("partly") }
+                    PillButton { implicitHeight: 30; text: "No"; onClicked: backend.rateLastAiVisit("no") }
                 }
             }
 

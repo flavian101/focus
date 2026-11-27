@@ -46,8 +46,18 @@ Item {
                 title: "AI visits per session"; tint: Theme.cAi
                 value: root.st.aiPerSession !== undefined ? root.st.aiPerSession : 0
                 formatter: function (v) { return v.toFixed(1) }
-                sub: root.st.aiSharePct !== undefined
-                     ? Math.round(root.st.aiSharePct) + "% of your time · " + root.st.overBudget + " over budget" : ""
+                sub: root.st.aiSharePct === undefined ? ""
+                     : Math.round(root.st.aiSharePct) + "% of time"
+                       + (root.st.aiHelpedPercent >= 0 ? " · helped " + Math.round(root.st.aiHelpedPercent) + "%" : " · " + root.st.overBudget + " over budget")
+            }
+            StatCard {
+                // How long you work on your own before reaching for AI, in sessions where that was the plan.
+                Layout.fillWidth: true; Layout.preferredHeight: 124; enterDelay: 225
+                title: "Solo first"; tint: Theme.good
+                value: root.st.aiAvgWaitMinutes !== undefined && root.st.aiAvgWaitMinutes >= 0 ? root.st.aiAvgWaitMinutes : 0
+                formatter: function (v) { return root.st.aiAvgWaitMinutes >= 0 ? root.minutesText(v) : "–" }
+                sub: root.st.aiAssistedWithAi > 0 ? root.st.aiSoloFirstMet + " of " + root.st.aiAssistedWithAi + " waited long enough"
+                                                  : "No AI-when-stuck sessions yet"
             }
             StatCard {
                 Layout.fillWidth: true; Layout.preferredHeight: 124; enterDelay: 270
@@ -58,6 +68,23 @@ Item {
                 sub: root.st.hasMood ? root.st.moodBefore.toFixed(1) + " → " + root.st.moodAfter.toFixed(1) + " average mood"
                                      : "Check in before and after a session"
             }
+        }
+
+        // ---- what the week's AI use looked like, only when there is something to say -------
+        Txt {
+            readonly property var parts: {
+                var out = []
+                function sessions(n, what) { return n + (n === 1 ? " session " : " sessions ") + what }
+                if (root.st.aiSoloBroken > 0) out.push(sessions(root.st.aiSoloBroken, "planned without AI used it"))
+                if (root.st.aiRapidFire > 0) out.push(sessions(root.st.aiRapidFire, "with back-to-back asking"))
+                if (root.st.aiEarly > 0) out.push(sessions(root.st.aiEarly, "reached for AI early"))
+                if (root.st.aiUnhelpful > 0) out.push(sessions(root.st.aiUnhelpful, "where most AI visits did not help"))
+                return out
+            }
+            Layout.fillWidth: true
+            visible: parts.length > 0
+            text: "AI this week: " + parts.join(" · ")
+            dim: true; size: 13
         }
 
         // ---- chart and history -----------------------------------------------------------
