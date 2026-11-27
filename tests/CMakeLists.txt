@@ -18,6 +18,7 @@ add_executable(focus_tests
   test_timer.cpp
   test_qt_keywords.cpp
   test_title_normalizer.cpp
+  test_title_tracker.cpp
   test_tracking.cpp
   test_wellness.cpp
 )

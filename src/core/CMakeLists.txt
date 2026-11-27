@@ -1,6 +1,7 @@
 # Core: pure, portable C++ (no Win32 includes). Everything else depends on this.
 add_library(focus_core STATIC
   ActivityTracker.cpp
+  TitleTracker.cpp
   AiAssessment.cpp
   DaySummary.cpp
   DayPlan.cpp
