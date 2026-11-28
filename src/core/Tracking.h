@@ -2,6 +2,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "core/Wellness.h"  // LocalTime
 
@@ -42,6 +43,19 @@ constexpr bool keepsAppName(TrackingMode m) { return m == TrackingMode::Work || 
 constexpr bool keepsEngagement(TrackingMode m) { return keepsCategory(m); }
 // Counts of scrolls, key presses and clicks. Only the highest level listens for these at all.
 constexpr bool keepsInputCounts(TrackingMode m) { return m == TrackingMode::Detailed; }
+// Window titles (which page, which document), for titles that earned a place with a minute of your time. Titles are the
+// most revealing thing the app ever sees, so, like input counts, only the highest level keeps them.
+constexpr bool keepsTitles(TrackingMode m) { return m == TrackingMode::Detailed; }
+
+inline constexpr int kDefaultTitleRetentionDays = 30;
+inline constexpr int kMinTitleRetentionDays     = 1;
+inline constexpr int kMaxTitleRetentionDays     = 365;
+
+// What happens to saved window titles. The apps listed here are on top of the built-in list (password managers).
+struct TitleSettings {
+    int retentionDays = kDefaultTitleRetentionDays;  // saved titles older than this many days are deleted
+    std::vector<std::string> excludedApps;           // normalised app names whose titles are never recorded
+};
 
 // 0 = Monday ... 6 = Sunday for a "YYYY-MM-DD" date, or -1 if the text is not a real date.
 // Pure arithmetic, so core still needs no calendar or time zone from the OS.

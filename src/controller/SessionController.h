@@ -13,6 +13,8 @@
 #include "core/CheckIn.h"
 #include "core/ActivityTracker.h"
 #include "core/AiAssessment.h"
+#include "core/DoomScroll.h"
+#include "core/TitleTracker.h"
 #include "core/Configuration.h"
 #include "core/DaySummary.h"
 #include "core/DayPlan.h"
@@ -23,6 +25,7 @@
 #include "core/SessionManager.h"
 #include "core/Statistics.h"
 #include "services/ActivityClassifier.h"
+#include "services/TitleNormalizer.h"
 #include "storage/Database.h"
 
 namespace focus {
@@ -156,7 +159,25 @@ public:
     const std::map<std::string, ActivityCategory>& appRules() const { return appRules_; }
     void setTrackingEnabled(bool enabled);  // saved; pausing does not credit the time it was off
     DaySummary daySummary(const std::string& day);  // what is saved plus what is still buffered
-    void clearActivity(const std::string& day);
+    void clearActivity(const std::string& day);     // also forgets the day's window titles
+
+    // ---- window titles (kept only at the highest tracking level) ------------------------------------
+    // How long saved titles are kept, and apps whose titles are never recorded (on top of password managers, which are
+    // always excluded). Retention is clamped to 1..365 days. Adding an app also forgets the titles already saved for it.
+    const TitleSettings& titleSettings() const { return titleSettings_; }
+    void setTitleSettings(int retentionDays, const std::vector<std::string>& excludedApps);
+
+    // The titles that earned a place for one app on one day, most time first: what is saved plus what is still buffered.
+    std::vector<TitleSlice> titlesFor(const std::string& day, const std::string& app);
+
+    // "This exact page is <category>": remembered for the future, and today's recorded time for that page moves with it
+    // (in the page list AND in the day's totals). Returns false for an empty app or title, or for Away.
+    bool setTitleCategory(const std::string& appName, const std::string& title, ActivityCategory category, const std::string& day);
+    void clearTitleCategory(const std::string& appName, const std::string& title);  // from now on; history keeps its label
+    const std::vector<TitleRule>& titleRules() const { return titleRules_; }
+
+    // Stretches of the day that looked like doom-scrolling or tab-hopping (a signal to look at, not a verdict).
+    std::vector<DoomScrollRun> doomScroll(const std::string& day);
 
     ControllerSnapshot snapshot(Clock::time_point now) const;
     StatsReport stats(int days);
@@ -185,7 +206,18 @@ private:
     UserProfile profile_;
     std::map<std::string, ActivityCategory> appRules_;
 
+    std::vector<ActivityBucket> bucketsFor(const std::string& day);  // saved plus still buffered
+    void saveTitles(const std::vector<TitleSlice>& slices);
+    void purgeOldTitles(const std::string& today);
+    bool titlesExcluded(const std::string& app) const;
+    void stopTitles();  // save what is buffered and stop measuring titles (mode dropped, tracking paused)
+
     ActivityTracker tracker_;
+    TitleTracker titles_;
+    TitleSettings titleSettings_;
+    std::vector<TitleRule> titleRules_;
+    bool titlesLive_ = false;      // titles_ has been fed since it was last stopped
+    std::string lastPurgeDay_;     // the day retention was last applied, so it runs once a day
     bool trackingEnabled_ = true;
     bool lastSessionRatingPending_ = false;  // the session that just ended has a last AI visit nobody has rated yet
     bool inputCounting_   = false;  // whether the source has been asked to count input events

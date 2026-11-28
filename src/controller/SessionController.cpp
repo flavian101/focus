@@ -1,6 +1,9 @@
 #include "controller/SessionController.h"
 
+#include "core/Calendar.h"
+
 #include <algorithm>
+#include <set>
 #include <functional>
 
 #include "services/Reminders.h"
@@ -11,6 +14,7 @@
 #include "storage/SettingsRepository.h"
 #include "storage/AiVisitRepository.h"
 #include "storage/TaskRepository.h"
+#include "storage/TitleRepository.h"
 #include "storage/WellnessRepository.h"
 
 namespace focus {
@@ -20,6 +24,9 @@ std::int64_t unixNow() {
     using namespace std::chrono;
     return duration_cast<seconds>(system_clock::now().time_since_epoch()).count();
 }
+
+// What a private browser window is called in the app list, so it shows as time at the computer without saying which browser.
+constexpr const char* kPrivateWindowApp = "private window";
 }  // namespace
 
 SessionController::SessionController(Database& db, ActivitySource& source, Configuration config, NotifyFn notify)
@@ -54,6 +61,24 @@ void SessionController::loadTrackingSettings() {
 
     appRules_ = AppRuleRepository(db_).all();
     classifier_.setOverrides(appRules_);
+
+    titleRules_ = TitleRuleRepository(db_).all();
+    classifier_.setTitleRules(titleRules_);
+
+    titleSettings_ = TitleSettings{};
+    titleSettings_.retentionDays =
+        std::clamp(settings.getInt("titles_retention_days", kDefaultTitleRetentionDays), kMinTitleRetentionDays, kMaxTitleRetentionDays);
+    if (const auto apps = settings.get("titles_excluded_apps")) {
+        std::string current;
+        for (char c : *apps + ",") {
+            if (c != ',') {
+                current.push_back(c);
+                continue;
+            }
+            if (!current.empty()) titleSettings_.excludedApps.push_back(current);
+            current.clear();
+        }
+    }
 }
 
 TrackingMode SessionController::currentTrackingMode(const LocalTime& local) const {
@@ -268,6 +293,7 @@ void SessionController::updateInputCounting(bool wanted) {
 void SessionController::trackActivity(const LocalTime& local, Clock::time_point now) {
     const TrackingMode mode = currentTrackingMode(local);
     updateInputCounting(keepsInputCounts(mode));  // listen only while the mode allows it, and stop the moment it does not
+    if (!keepsTitles(mode)) stopTitles();  // lower levels never measure titles, and what was measured is saved first
     if (mode == TrackingMode::Off) {
         if (!tracker_.pending().empty()) flushActivity();  // keep what was recorded before the mode switched off
         tracker_.forget();                                // and do not credit the time tracking is off
@@ -286,13 +312,19 @@ void SessionController::trackActivity(const LocalTime& local, Clock::time_point 
 
         if (idle >= config_.awayThreshold) {
             tracker_.recordAway(now, local, idle);
+            if (keepsTitles(mode)) titles_.recordAway(now, idle);
         } else {
             const auto window = source_.foreground();
             ActivityCategory category = ActivityCategory::Neutral;
             std::string app           = "unknown";
+            NormalizedTitle page;
             if (window) {
-                category = classifier_.classify(*window);
+                page = normalizeTitle(window->processName, window->title);
+                // A private window (incognito, InPrivate) is nobody's business: it counts as time at the computer, but
+                // it is not labelled from its title, and neither the browser's name nor the title is kept.
+                category = page.privateWindow ? ActivityCategory::Neutral : classifier_.classify(*window);
                 if (!window->processName.empty()) app = normalizedProcessName(window->processName);  // never the title
+                if (page.privateWindow) app = kPrivateWindowApp;
             }
 
             // Engagement: numbers about HOW the computer was used, never about WHAT was on screen or typed.
@@ -316,6 +348,14 @@ void SessionController::trackActivity(const LocalTime& local, Clock::time_point 
             }
             // Private mode keeps the category (so "40 min of distraction" is still known) but not which app.
             tracker_.record(now, local, category, keepsAppName(mode) ? app : std::string(), engagement);
+
+            if (keepsTitles(mode)) {
+                // Only the normalised title, only for apps that are not excluded, and only if it earns a place (a minute
+                // of dwell, decided by the tracker). A private window, no title, or an excluded app credits nobody.
+                const bool recordable = !page.privateWindow && !page.text.empty() && !titlesExcluded(app);
+                titles_.record(now, local.day, category, app, recordable ? page.text : std::string(), engagement);
+                titlesLive_ = true;
+            }
         }
     }
 
@@ -325,10 +365,38 @@ void SessionController::trackActivity(const LocalTime& local, Clock::time_point 
         // recordAway() may need to reach to correct what it already credited.
         const int holdBackMinutes = static_cast<int>(config_.awayThreshold.count() / 60) + 1;
         ActivityRepository(db_).addSeconds(tracker_.takeFlushable(local, holdBackMinutes));
+        if (keepsTitles(mode)) saveTitles(titles_.takeFlushable(now));
+        if (local.day != lastPurgeDay_) {  // once a day, whatever the level: lowering it must not leave old titles behind
+            purgeOldTitles(local.day);
+            lastPurgeDay_ = local.day;
+        }
     }
 }
 
-void SessionController::flushActivity() { ActivityRepository(db_).addSeconds(tracker_.takeAll()); }
+bool SessionController::titlesExcluded(const std::string& app) const {
+    if (titleNeverRecorded(app)) return true;
+    return std::find(titleSettings_.excludedApps.begin(), titleSettings_.excludedApps.end(), app) != titleSettings_.excludedApps.end();
+}
+
+void SessionController::saveTitles(const std::vector<TitleSlice>& slices) {
+    if (!slices.empty()) TitleRepository(db_).addTitles(slices);
+}
+
+void SessionController::purgeOldTitles(const std::string& today) {
+    if (const auto cutoff = daysBefore(today, titleSettings_.retentionDays)) TitleRepository(db_).purgeBefore(*cutoff);
+}
+
+void SessionController::stopTitles() {
+    if (!titlesLive_) return;
+    saveTitles(titles_.takeAll());
+    titles_.forget();
+    titlesLive_ = false;
+}
+
+void SessionController::flushActivity() {
+    ActivityRepository(db_).addSeconds(tracker_.takeAll());
+    saveTitles(titles_.takeAll());
+}
 
 void SessionController::setTrackingEnabled(bool enabled) {
     if (enabled == trackingEnabled_) return;
@@ -338,11 +406,12 @@ void SessionController::setTrackingEnabled(bool enabled) {
         updateInputCounting(false);  // stop listening right now, not at the next tick
         flushActivity();             // keep what was recorded so far
         tracker_.forget();           // and do not credit the time tracking was off
+        titles_.forget();
         haveForegroundKey_ = false;
     }
 }
 
-DaySummary SessionController::daySummary(const std::string& day) {
+std::vector<ActivityBucket> SessionController::bucketsFor(const std::string& day) {
     auto buckets = ActivityRepository(db_).forDay(day);
     for (const auto& pending : tracker_.pending()) {  // not saved yet, but part of today
         if (pending.day != day) continue;
@@ -352,12 +421,109 @@ DaySummary SessionController::daySummary(const std::string& day) {
         if (same != buckets.end()) same->accumulate(pending);
         else buckets.push_back(pending);
     }
-    return summarizeDay(buckets, 60);  // a long list is fine: the UI scrolls it
+    return buckets;
 }
+
+DaySummary SessionController::daySummary(const std::string& day) {
+    return summarizeDay(bucketsFor(day), 60);  // a long list is fine: the UI scrolls it
+}
+
+std::vector<DoomScrollRun> SessionController::doomScroll(const std::string& day) { return detectDoomScroll(bucketsFor(day)); }
 
 void SessionController::clearActivity(const std::string& day) {
     tracker_.discardDay(day);
+    titles_.discardDay(day);  // titles are the most revealing thing stored: deleting a day deletes them too
     ActivityRepository(db_).clearDay(day);
+    TitleRepository(db_).clearDay(day);
+}
+
+// ---------------------------------------------------------------------------- window titles
+
+void SessionController::setTitleSettings(int retentionDays, const std::vector<std::string>& excludedApps) {
+    TitleSettings next;
+    next.retentionDays = std::clamp(retentionDays, kMinTitleRetentionDays, kMaxTitleRetentionDays);
+    std::set<std::string> seen;
+    for (const auto& raw : excludedApps) {
+        // Typed by hand ("notepad, keepass"), so spaces around a name are not part of it.
+        const auto first = raw.find_first_not_of(" \t");
+        const auto last  = raw.find_last_not_of(" \t");
+        if (first == std::string::npos) continue;
+        const std::string app = normalizedProcessName(raw.substr(first, last - first + 1));
+        if (!app.empty() && app.find(',') == std::string::npos && seen.insert(app).second) next.excludedApps.push_back(app);
+    }
+
+    // An app that is newly excluded is forgotten: what was recorded before, and what is still being measured.
+    for (const auto& app : next.excludedApps) {
+        if (std::find(titleSettings_.excludedApps.begin(), titleSettings_.excludedApps.end(), app) != titleSettings_.excludedApps.end()) continue;
+        TitleRepository(db_).clearApp(app);
+        titles_.discardApp(app);
+    }
+
+    std::string joined;
+    for (const auto& app : next.excludedApps) joined += (joined.empty() ? "" : ",") + app;
+    SettingsRepository settings(db_);
+    settings.setInt("titles_retention_days", next.retentionDays);
+    settings.set("titles_excluded_apps", joined);
+
+    titleSettings_ = std::move(next);
+    lastPurgeDay_.clear();  // a shorter retention applies at the next save, not tomorrow
+}
+
+std::vector<TitleSlice> SessionController::titlesFor(const std::string& day, const std::string& appName) {
+    const std::string app = normalizedProcessName(appName);
+    auto rows = TitleRepository(db_).forApp(day, app);
+    for (const auto& pending : titles_.pending()) {  // measured but not saved yet
+        if (pending.day != day || pending.app != app) continue;
+        const auto same = std::find_if(rows.begin(), rows.end(), [&](const TitleSlice& r) {
+            return r.title == pending.title && r.category == pending.category;
+        });
+        if (same == rows.end()) {
+            rows.push_back(pending);
+            continue;
+        }
+        same->seconds += pending.seconds;
+        same->activeSeconds += pending.activeSeconds;
+        same->visits += pending.visits;
+        same->scrollEvents += pending.scrollEvents;
+        same->keyEvents += pending.keyEvents;
+        same->clickEvents += pending.clickEvents;
+    }
+    std::stable_sort(rows.begin(), rows.end(), [](const TitleSlice& a, const TitleSlice& b) { return a.seconds > b.seconds; });
+    return rows;
+}
+
+bool SessionController::setTitleCategory(const std::string& appName, const std::string& title, ActivityCategory category,
+                                         const std::string& day) {
+    const std::string app = normalizedProcessName(appName);
+    if (app.empty() || title.empty() || category == ActivityCategory::Away) return false;
+
+    flushActivity();  // everything buffered goes to the database first, so the correction sees all of it
+    {
+        Transaction tx(db_);
+        TitleRuleRepository(db_).set(app, title, category, unixNow());
+        // The page's time moves in the page list AND in the day's totals, so the numbers add up afterwards.
+        for (const auto& moved : TitleRepository(db_).relabel(day, app, title, category)) {
+            ActivityRepository(db_).moveSeconds(day, app, moved.category, category, moved.seconds);
+        }
+        tx.commit();
+    }
+    titles_.recategorize(day, app, title, category);  // pages still being measured follow the new label
+
+    titleRules_.erase(std::remove_if(titleRules_.begin(), titleRules_.end(),
+                                     [&](const TitleRule& r) { return r.app == app && r.title == title; }),
+                      titleRules_.end());
+    titleRules_.push_back(TitleRule{app, title, category});
+    classifier_.setTitleRules(titleRules_);
+    return true;
+}
+
+void SessionController::clearTitleCategory(const std::string& appName, const std::string& title) {
+    const std::string app = normalizedProcessName(appName);
+    TitleRuleRepository(db_).remove(app, title);
+    titleRules_.erase(std::remove_if(titleRules_.begin(), titleRules_.end(),
+                                     [&](const TitleRule& r) { return r.app == app && r.title == title; }),
+                      titleRules_.end());
+    classifier_.setTitleRules(titleRules_);  // from now on; history keeps the label it was recorded with
 }
 
 // ---------------------------------------------------------------------------- water and meals

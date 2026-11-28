@@ -5,6 +5,7 @@
 #include "controller/SessionController.h"
 #include "storage/ActivityRepository.h"
 #include "storage/AiVisitRepository.h"
+#include "storage/TitleRepository.h"
 #include "storage/CheckInRepository.h"
 #include "storage/Migrations.h"
 #include "storage/SessionRepository.h"
@@ -958,4 +959,344 @@ TEST_CASE("ai report: sessions are summarized by what was planned and what happe
     CHECK(report.sessionsWithAi == 1);
     CHECK(report.count(AiPattern::SoloBroken) == 1);
     CHECK(report.count(AiPattern::None) == 1);
+}
+
+// ---------------------------------------------------------------------------------- window titles
+
+namespace {
+// Sample every 5 s for `seconds` with one page in front. `clock` carries on from where the last call stopped.
+void watchPage(Rig& rig, std::chrono::seconds& clock, const char* process, const char* title, int seconds) {
+    rig.source.window = ForegroundWindow{process, title};
+    for (int s = 0; s < seconds; s += 5) {
+        rig.controller.trackActivity(local(9 * 60 + static_cast<int>(clock.count()) / 60), t0 + clock);
+        clock += 5s;
+    }
+}
+std::vector<TitleSlice> savedTitles(Rig& rig, const char* app = "chrome") { return TitleRepository(rig.db).forApp("2026-11-23", app); }
+}  // namespace
+
+TEST_CASE("titles: Work mode and below never keep a title, however long you stay on the page") {
+    for (auto mode : {TrackingMode::Work, TrackingMode::Private}) {
+        Rig rig;
+        useMode(rig, mode);
+        std::chrono::seconds clock{0};
+        watchPage(rig, clock, "chrome.exe", "Inbox - Mail - Google Chrome", 300);
+        rig.controller.flushActivity();
+        CHECK(savedTitles(rig).empty());
+        CHECK(rig.controller.titlesFor("2026-11-23", "chrome").empty());
+    }
+}
+
+TEST_CASE("titles: the highest level keeps a page that had a minute of your time, as its normalised title") {
+    Rig rig;
+    useMode(rig, TrackingMode::Detailed);
+    std::chrono::seconds clock{0};
+    watchPage(rig, clock, "chrome.exe", "(3) Inbox - Mail - Google Chrome", 120);
+    rig.controller.flushActivity();
+
+    auto got = savedTitles(rig);
+    REQUIRE(got.size() == 1);
+    CHECK(got[0].title == "Inbox - Mail");            // no unread count, no browser name
+    CHECK(got[0].app == "chrome");
+    CHECK(got[0].seconds >= 110);
+    CHECK(got[0].seconds <= 120);
+    CHECK(got[0].activeSeconds > 0);                  // input was present (the fake source reports it)
+}
+
+TEST_CASE("titles: a page that had less than a minute of your time is not kept") {
+    Rig rig;
+    useMode(rig, TrackingMode::Detailed);
+    std::chrono::seconds clock{0};
+    watchPage(rig, clock, "chrome.exe", "Glanced at - Google Chrome", 40);
+    watchPage(rig, clock, "chrome.exe", "Worked on - Google Chrome", 120);
+    rig.controller.flushActivity();
+    auto got = savedTitles(rig);
+    REQUIRE(got.size() == 1);
+    CHECK(got[0].title == "Worked on");
+}
+
+TEST_CASE("titles: time on the same page adds up across visits, whatever the unread count said") {
+    Rig rig;
+    useMode(rig, TrackingMode::Detailed);
+    std::chrono::seconds clock{0};
+    watchPage(rig, clock, "chrome.exe", "(3) Inbox - Mail - Google Chrome", 40);
+    watchPage(rig, clock, "chrome.exe", "Docs - Google Chrome", 40);
+    watchPage(rig, clock, "chrome.exe", "(9) Inbox - Mail - Google Chrome", 40);
+    rig.controller.flushActivity();
+    auto got = savedTitles(rig);
+    REQUIRE(got.size() == 1);                         // 80 s on the inbox in total; the docs page never reached a minute
+    CHECK(got[0].title == "Inbox - Mail");
+    CHECK(got[0].visits == 2);
+}
+
+TEST_CASE("titles: a private window leaves no title and no browser name, and is not labelled from its title") {
+    {
+        Rig rig;
+        useMode(rig, TrackingMode::Detailed);
+        std::chrono::seconds clock{0};
+        watchPage(rig, clock, "msedge.exe", "YouTube - [InPrivate] - Microsoft Edge", 180);
+        rig.controller.flushActivity();
+        CHECK(savedTitles(rig, "msedge").empty());
+        CHECK(savedTitles(rig, "private window").empty());
+
+        auto day = rig.controller.daySummary("2026-11-23");
+        bool named = false, browser = false;
+        for (const auto& a : day.topApps) {
+            if (a.app == "private window") { named = true; CHECK(a.category == ActivityCategory::Neutral); }  // not "distraction"
+            if (a.app == "msedge") browser = true;
+        }
+        CHECK(named);                                 // it still counts as time at the computer
+        CHECK_FALSE(browser);                         // without saying which browser
+    }
+    {
+        Rig rig;                                       // below the app-name level the name is not kept either
+        useMode(rig, TrackingMode::Private);
+        std::chrono::seconds clock{0};
+        watchPage(rig, clock, "msedge.exe", "YouTube - [InPrivate] - Microsoft Edge", 180);
+        for (const auto& a : rig.controller.daySummary("2026-11-23").topApps) CHECK(a.app.empty());
+    }
+}
+
+TEST_CASE("titles: password managers are never recorded, and neither is an app you excluded, but their time still counts") {
+    Rig rig;
+    useMode(rig, TrackingMode::Detailed);
+    rig.controller.setTitleSettings(30, {"Notepad.exe"});
+    std::chrono::seconds clock{0};
+    watchPage(rig, clock, "KeePass.exe", "Vault - KeePass", 180);          // built in: no setting needed
+    watchPage(rig, clock, "notepad.exe", "secret plans.txt - Notepad", 180);   // the user's own list
+    rig.controller.flushActivity();
+
+    CHECK(TitleRepository(rig.db).forDay("2026-11-23").empty());
+    int seconds = 0;
+    for (const auto& a : rig.controller.daySummary("2026-11-23").topApps) {
+        if (a.app == "keepass" || a.app == "notepad") seconds += a.seconds;
+    }
+    CHECK(seconds >= 340);                             // the time is still counted; only the titles are left out
+}
+
+TEST_CASE("titles: excluding an app forgets the titles already saved for it") {
+    Rig rig;
+    useMode(rig, TrackingMode::Detailed);
+    std::chrono::seconds clock{0};
+    watchPage(rig, clock, "chrome.exe", "Bank statement - Google Chrome", 120);
+    watchPage(rig, clock, "code.exe", "main.cpp - focus - Visual Studio Code", 120);
+    rig.controller.flushActivity();
+    REQUIRE_FALSE(savedTitles(rig).empty());
+
+    rig.controller.setTitleSettings(30, {"chrome"});
+    CHECK(savedTitles(rig).empty());                                       // gone, on every day
+    CHECK(rig.controller.titlesFor("2026-11-23", "chrome").empty());
+    CHECK_FALSE(savedTitles(rig, "code").empty());                         // another app is untouched
+
+    watchPage(rig, clock, "chrome.exe", "Bank statement - Google Chrome", 120);
+    rig.controller.flushActivity();
+    CHECK(savedTitles(rig).empty());                                       // and nothing new is recorded
+}
+
+TEST_CASE("titles: settings are clamped, tidied, and remembered across a restart") {
+    Rig rig;
+    rig.controller.setTitleSettings(0, {"Notepad.exe", "notepad", "  ", "KeePass", "a,b"});
+    CHECK(rig.controller.titleSettings().retentionDays == 1);              // at least a day
+    CHECK(rig.controller.titleSettings().excludedApps == std::vector<std::string>{"notepad", "keepass"});   // normalised, no repeats
+
+    rig.controller.setTitleSettings(30, {"  Notepad.exe ", " keepass"});    // typed by hand, with spaces around the names
+    CHECK(rig.controller.titleSettings().excludedApps == std::vector<std::string>{"notepad", "keepass"});
+
+    rig.controller.setTitleSettings(9999, {});
+    CHECK(rig.controller.titleSettings().retentionDays == 365);
+
+    rig.controller.setTitleSettings(14, {"notepad"});
+    SessionController reopened(rig.db, rig.source, Configuration::defaults());
+    CHECK(reopened.titleSettings().retentionDays == 14);
+    CHECK(reopened.titleSettings().excludedApps == std::vector<std::string>{"notepad"});
+}
+
+TEST_CASE("titles: by default titles are kept for 30 days") {
+    Rig rig;
+    CHECK(rig.controller.titleSettings().retentionDays == 30);
+    CHECK(rig.controller.titleSettings().excludedApps.empty());
+}
+
+TEST_CASE("titles: old titles are deleted once a day, at any level, and a shorter period applies at the next save") {
+    Rig rig;                                           // default level: Work, which keeps no titles at all
+    TitleRepository titles(rig.db);
+    TitleSlice old, recent, middling;
+    old.day = "2026-09-01";      old.app = "chrome"; old.title = "ancient";  old.seconds = 60;
+    middling.day = "2026-11-10"; middling.app = "chrome"; middling.title = "middling"; middling.seconds = 60;
+    recent.day = "2026-11-20";   recent.app = "chrome"; recent.title = "recent"; recent.seconds = 60;
+    titles.addTitles({old, middling, recent});
+
+    std::chrono::seconds clock{0};
+    trackFor(rig, 9 * 60, 2, clock);                   // the first save of the day applies the 30 day retention
+    CHECK(titles.forDay("2026-09-01").empty());
+    CHECK(titles.forDay("2026-11-10").size() == 1);    // 13 days old: kept
+    CHECK(titles.forDay("2026-11-20").size() == 1);
+
+    rig.controller.setTitleSettings(7, {});
+    trackFor(rig, 9 * 60 + 2, 2, clock);               // a shorter period does not wait for tomorrow
+    CHECK(titles.forDay("2026-11-10").empty());
+    CHECK(titles.forDay("2026-11-20").size() == 1);    // 3 days old: kept
+}
+
+TEST_CASE("titles: deleting a day's data deletes its titles too, saved or not yet saved") {
+    Rig rig;
+    useMode(rig, TrackingMode::Detailed);
+    std::chrono::seconds clock{0};
+    watchPage(rig, clock, "chrome.exe", "Private matter - Google Chrome", 600);
+    REQUIRE_FALSE(rig.controller.titlesFor("2026-11-23", "chrome").empty());
+
+    rig.controller.clearActivity("2026-11-23");
+    CHECK(rig.controller.titlesFor("2026-11-23", "chrome").empty());
+    CHECK(savedTitles(rig).empty());
+    rig.controller.flushActivity();
+    CHECK(savedTitles(rig).empty());                   // nothing that was buffered comes back
+}
+
+TEST_CASE("titles: the page list shows what is saved and what is still buffered, adding up to the same total") {
+    Rig rig;
+    useMode(rig, TrackingMode::Detailed);
+    std::chrono::seconds clock{0};
+    watchPage(rig, clock, "chrome.exe", "Long read - Google Chrome", 600);
+    int before = 0;
+    for (const auto& t : rig.controller.titlesFor("2026-11-23", "chrome")) before += t.seconds;
+    rig.controller.flushActivity();
+    int after = 0;
+    for (const auto& t : savedTitles(rig)) after += t.seconds;
+    CHECK(before == after);
+    CHECK(after >= 590);
+}
+
+TEST_CASE("page labels: correcting one page fixes it in the page list and in the day's totals, and the next samples follow") {
+    Rig rig;
+    useMode(rig, TrackingMode::Detailed);
+    std::chrono::seconds clock{0};
+    watchPage(rig, clock, "chrome.exe", "How to use Claude - YouTube - Google Chrome", 120);   // "claude": guessed to be an AI tool
+    watchPage(rig, clock, "chrome.exe", "Claude - Google Chrome", 120);                       // the real assistant
+    auto before = rig.controller.daySummary("2026-11-23");
+    REQUIRE(secondsIn(before, ActivityCategory::AiAssistant) >= 230);
+    CHECK(secondsIn(before, ActivityCategory::Focus) == 0);
+
+    REQUIRE(rig.controller.setTitleCategory("Chrome.exe", "How to use Claude - YouTube", ActivityCategory::Focus, "2026-11-23"));
+
+    auto after = rig.controller.daySummary("2026-11-23");
+    CHECK(secondsIn(after, ActivityCategory::Focus) >= 110);                // the lecture moved to Focus...
+    CHECK(secondsIn(after, ActivityCategory::Focus) <= 125);
+    CHECK(secondsIn(after, ActivityCategory::AiAssistant) >= 110);         // ...the real assistant stayed
+    int total = 0, totalBefore = 0;
+    for (std::size_t c = 0; c < kActivityCategoryCount; ++c) { total += static_cast<int>(after.secondsByCategory[c]); totalBefore += static_cast<int>(before.secondsByCategory[c]); }
+    CHECK(total == totalBefore);                                            // nothing lost, nothing invented
+
+    bool relabelled = false;
+    for (const auto& t : rig.controller.titlesFor("2026-11-23", "chrome")) {
+        if (t.title == "How to use Claude - YouTube") { relabelled = true; CHECK(t.category == ActivityCategory::Focus); }
+        if (t.title == "Claude") CHECK(t.category == ActivityCategory::AiAssistant);
+    }
+    CHECK(relabelled);
+
+    watchPage(rig, clock, "chrome.exe", "How to use Claude - YouTube - Google Chrome", 120);   // and from now on
+    CHECK(secondsIn(rig.controller.daySummary("2026-11-23"), ActivityCategory::Focus) >= 225);
+}
+
+TEST_CASE("page labels: a correction is remembered across a restart, and can be taken back") {
+    Rig rig;
+    useMode(rig, TrackingMode::Detailed);
+    REQUIRE(rig.controller.setTitleCategory("chrome", "Lecture 3 - YouTube", ActivityCategory::Focus, "2026-11-23"));
+    REQUIRE(rig.controller.titleRules().size() == 1);
+
+    SessionController reopened(rig.db, rig.source, Configuration::defaults());
+    REQUIRE(reopened.titleRules().size() == 1);
+    CHECK(reopened.titleRules()[0].title == "Lecture 3 - YouTube");
+    CHECK(reopened.titleRules()[0].category == ActivityCategory::Focus);
+
+    rig.controller.clearTitleCategory("chrome", "Lecture 3 - YouTube");
+    CHECK(rig.controller.titleRules().empty());
+    SessionController again(rig.db, rig.source, Configuration::defaults());
+    CHECK(again.titleRules().empty());
+}
+
+TEST_CASE("page labels: taking a correction back changes future samples, not what was already recorded") {
+    Rig rig;
+    useMode(rig, TrackingMode::Detailed);
+    std::chrono::seconds clock{0};
+    rig.controller.setTitleCategory("chrome", "How to use Claude - YouTube", ActivityCategory::Focus, "2026-11-23");
+    watchPage(rig, clock, "chrome.exe", "How to use Claude - YouTube - Google Chrome", 120);
+    const int focusBefore = static_cast<int>(secondsIn(rig.controller.daySummary("2026-11-23"), ActivityCategory::Focus));
+    REQUIRE(focusBefore >= 110);
+
+    rig.controller.clearTitleCategory("chrome", "How to use Claude - YouTube");
+    watchPage(rig, clock, "chrome.exe", "How to use Claude - YouTube - Google Chrome", 120);
+    auto day = rig.controller.daySummary("2026-11-23");
+    CHECK(secondsIn(day, ActivityCategory::Focus) >= focusBefore);         // history keeps its label
+    CHECK(secondsIn(day, ActivityCategory::AiAssistant) >= 110);           // the guess is back for new time
+}
+
+TEST_CASE("page labels: nonsense corrections are refused and change nothing") {
+    Rig rig;
+    CHECK_FALSE(rig.controller.setTitleCategory("", "Docs", ActivityCategory::Focus, "2026-11-23"));
+    CHECK_FALSE(rig.controller.setTitleCategory("chrome", "", ActivityCategory::Focus, "2026-11-23"));
+    CHECK_FALSE(rig.controller.setTitleCategory("chrome", "Docs", ActivityCategory::Away, "2026-11-23"));
+    CHECK(rig.controller.titleRules().empty());
+}
+
+TEST_CASE("page labels: correcting a page before it has qualified still labels it from then on") {
+    Rig rig;
+    useMode(rig, TrackingMode::Detailed);
+    std::chrono::seconds clock{0};
+    watchPage(rig, clock, "chrome.exe", "How to use Claude - YouTube - Google Chrome", 30);   // not a minute yet
+    rig.controller.setTitleCategory("chrome", "How to use Claude - YouTube", ActivityCategory::Focus, "2026-11-23");
+    watchPage(rig, clock, "chrome.exe", "How to use Claude - YouTube - Google Chrome", 60);
+    rig.controller.flushActivity();
+    auto got = savedTitles(rig);
+    REQUIRE(got.size() == 1);
+    CHECK(got[0].category == ActivityCategory::Focus);
+    CHECK(got[0].seconds >= 80);                       // the 30 s before the correction count towards qualifying
+}
+
+// ---------------------------------------------------------------------------------- doom-scrolling
+
+TEST_CASE("doom: a long stretch of scrolling a feed is found at the highest level") {
+    Rig rig;
+    useMode(rig, TrackingMode::Detailed);
+    std::chrono::seconds clock{0};
+    rig.source.window = ForegroundWindow{"chrome.exe", "Funny cats - YouTube - Google Chrome"};
+    for (int i = 0; i < 12 * 12; ++i) {                 // twelve minutes, three scrolls every five seconds
+        rig.source.counts = InputCounts{3, 0, 0};
+        rig.controller.trackActivity(local(9 * 60 + (i * 5) / 60), t0 + clock);
+        clock += 5s;
+    }
+    auto runs = rig.controller.doomScroll("2026-11-23");
+    REQUIRE(runs.size() == 1);
+    CHECK(runs[0].kind == DoomScrollKind::Scrolling);
+    CHECK(runs[0].app == "chrome");
+    CHECK(runs[0].category == ActivityCategory::Distraction);
+    CHECK(runs[0].minutes >= 10);
+}
+
+TEST_CASE("doom: below the highest level scrolling is not counted, so none is found") {
+    Rig rig;
+    useMode(rig, TrackingMode::Work);
+    std::chrono::seconds clock{0};
+    rig.source.window = ForegroundWindow{"chrome.exe", "Funny cats - YouTube - Google Chrome"};
+    for (int i = 0; i < 12 * 12; ++i) {
+        rig.source.counts = InputCounts{3, 0, 0};
+        rig.controller.trackActivity(local(9 * 60 + (i * 5) / 60), t0 + clock);
+        clock += 5s;
+    }
+    CHECK(rig.controller.doomScroll("2026-11-23").empty());
+}
+
+TEST_CASE("doom: bouncing between pages is found even without scroll counts, and without keeping any title") {
+    Rig rig;
+    useMode(rig, TrackingMode::Work);
+    std::chrono::seconds clock{0};
+    for (int i = 0; i < 12 * 10; ++i) {                 // ten minutes, a different page every five seconds
+        rig.source.window = ForegroundWindow{"chrome.exe", i % 2 == 0 ? "Page A - Google Chrome" : "Page B - Google Chrome"};
+        rig.controller.trackActivity(local(9 * 60 + (i * 5) / 60), t0 + clock);
+        clock += 5s;
+    }
+    auto runs = rig.controller.doomScroll("2026-11-23");
+    REQUIRE(runs.size() == 1);
+    CHECK(runs[0].kind == DoomScrollKind::TabHopping);
+    rig.controller.flushActivity();
+    CHECK(TitleRepository(rig.db).forDay("2026-11-23").empty());          // found from counts alone: no title was kept
 }
