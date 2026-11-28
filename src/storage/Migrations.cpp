@@ -9,7 +9,7 @@ namespace {
 
 // Rule: never edit a step that has shipped. To change the schema, append a new step.
 // Step N takes the database from version N to version N+1.
-constexpr std::array<const char*, 8> kSteps = {
+constexpr std::array<const char*, 9> kSteps = {
     // v0 -> v1
     R"sql(
     CREATE TABLE sessions (
@@ -139,6 +139,32 @@ constexpr std::array<const char*, 8> kSteps = {
         rating      TEXT             CHECK (rating IS NULL OR rating IN ('helped', 'partly', 'no'))
     );
     CREATE INDEX idx_ai_visits_session ON ai_visits (session_id);
+    )sql",
+    // v8 -> v9: window titles, and the user's corrections to them. activity_titles is only written at the highest
+    // tracking level, for titles that earned a place (a minute of dwell), and is purged after a retention period.
+    // One row per day, app, title and label, so it stays small. title_rules are the user's own "this exact page is
+    // <category>" corrections; they matter to the classifier whatever level is chosen.
+    R"sql(
+    CREATE TABLE activity_titles (
+        day        TEXT    NOT NULL,
+        app        TEXT    NOT NULL,
+        title      TEXT    NOT NULL CHECK (length(title) > 0),
+        category   TEXT    NOT NULL CHECK (category IN ('focus', 'neutral', 'distraction', 'ai')),
+        seconds    INTEGER NOT NULL DEFAULT 0 CHECK (seconds >= 0),
+        active_s   INTEGER NOT NULL DEFAULT 0 CHECK (active_s >= 0),
+        visits     INTEGER NOT NULL DEFAULT 0 CHECK (visits >= 0),
+        scroll_n   INTEGER NOT NULL DEFAULT 0 CHECK (scroll_n >= 0),
+        key_n      INTEGER NOT NULL DEFAULT 0 CHECK (key_n >= 0),
+        click_n    INTEGER NOT NULL DEFAULT 0 CHECK (click_n >= 0),
+        PRIMARY KEY (day, app, title, category)
+    ) WITHOUT ROWID;
+    CREATE TABLE title_rules (
+        app        TEXT    NOT NULL,
+        title      TEXT    NOT NULL CHECK (length(title) > 0),
+        category   TEXT    NOT NULL CHECK (category IN ('focus', 'neutral', 'distraction', 'ai')),
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (app, title)
+    ) WITHOUT ROWID;
     )sql",
 };
 

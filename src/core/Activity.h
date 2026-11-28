@@ -44,4 +44,12 @@ struct ForegroundWindow {
     std::string title;        // e.g. "main.cpp - focus - Visual Studio Code"
 };
 
+// "This exact page or window is <category>", chosen by the user. `title` is the NORMALISED title (see
+// normalizeTitle), so it matches the same page however many unread messages the title says it has.
+struct TitleRule {
+    std::string app;    // normalised app name ("chrome")
+    std::string title;  // normalised title ("Lecture 3 - YouTube")
+    ActivityCategory category = ActivityCategory::Neutral;
+};
+
 }  // namespace focus
