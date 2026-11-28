@@ -20,8 +20,16 @@
 #include "controller/SessionController.h"
 #include "core/ActivitySource.h"
 #include "core/ActivityTracker.h"
+#include "core/AiAssessment.h"
+#include "core/Calendar.h"
 #include "core/DaySummary.h"
+#include "core/DoomScroll.h"
+#include "core/TitleTracker.h"
 #include "core/Tracking.h"
+#include "services/ActivityClassifier.h"
+#include "services/TitleNormalizer.h"
+#include "storage/AiVisitRepository.h"
+#include "storage/TitleRepository.h"
 
 TEST_CASE("headers: Qt's keyword macros (signals, slots, emit) are not used as names in core or controller headers") {
     CHECK(true);  // the check is that this file compiles
