@@ -19,8 +19,10 @@ Each session is a small contract with yourself:
 4. Check in again. Everything is saved locally, and `focus stats` shows trends.
 
 Everything stays on your machine (`%LOCALAPPDATA%\Focus\focus.db`). Window titles are used to
-decide a category and are then discarded; what is stored is category totals, app names (depending on
-the tracking level) and plain numbers about how the keyboard and mouse were used.
+decide a category and are then discarded, except at the highest tracking level, which also keeps the
+titles of pages you spend a minute or more on (for 30 days by default). What is stored is category
+totals, app names and page titles (depending on the tracking level) and plain numbers about how the
+keyboard and mouse were used.
 
 ## Build (Windows)
 
@@ -65,9 +67,14 @@ If your network blocks sqlite.org, install SQLite another way (e.g. vcpkg) and c
   mouse input, which tells "the editor was open" apart from "I was working in it"; it also notes how
   often the window or tab changed. **Privacy:** what is stored, on this computer, is app names,
   categories and numbers: seconds with input, how often the window changed and, in the highest
-  level only, how many scrolls, key presses and clicks. Never window titles, never *which* keys, never
-  what you type (the counters decide from the kind of event alone and do not read the key or the
-  pointer position). You can pause tracking or delete today's data from the same page.
+  level only, how many scrolls, key presses and clicks and the titles of pages you spend a minute or
+  more on. Never *which* keys, never what you type (the counters decide from the kind of event alone
+  and do not read the key or the pointer position). Titles are only kept at the highest level, for the
+  number of days you choose, and never for private browser windows, password managers or apps you
+  exclude. You can pause tracking or delete today's data (titles included) from the same page.
+  Under the cards, a line appears when a stretch of the day looked like **doom-scrolling** (steady
+  scrolling with almost no typing, measured against how much *you* scroll while working) or like
+  **hopping between windows**. It is a signal to look at, not a verdict.
 - **Settings** (top right): pick an accent colour and theme, write a few words about you and what this
   computer is for, and choose how much detail tracking keeps. *Work hours* (days and times you set) and
   *outside work hours* each have a mode: **Full + counts** is Full detail plus the scroll, key and
@@ -78,7 +85,11 @@ If your network blocks sqlite.org, install SQLite another way (e.g. vcpkg) and c
   mode that is active right now.
 - On the Activity tab you can **click an app to correct its category** ("this app is Focus"). The
   correction applies from then on and re-labels today's recorded time. For a browser it only changes
-  the default, so an AI chat or a video feed in a tab is still recognised.
+  the default, so an AI chat or a video feed in a tab is still recognised. At the highest level,
+  opening an app also lists its **pages**, and you can correct a single page ("this lecture is
+  Focus"), which wins over the guess: its time moves in the page list and in the day's totals, and
+  the next time you open that page it is labelled that way. That is how a video with "Claude" in its
+  title stops counting as an AI tool.
 - **Insights**: animated summary cards and a weekly chart, with recent sessions and AI use. The AI
   cards show how long you work on your own before asking (and how often that was long enough), how
   often AI helped, and a one-line read of the week: solo sessions that used AI, back-to-back
