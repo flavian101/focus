@@ -13,6 +13,7 @@ add_executable(focus_tests
   test_task_storage.cpp
   test_wellness_storage.cpp
   test_activity_storage.cpp
+  test_calendar.cpp
   test_ai_assessment.cpp
   test_ai_storage.cpp
   test_app_rules.cpp
