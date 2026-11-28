@@ -132,6 +132,15 @@ public:
     Q_INVOKABLE void setProfile(const QString& role, const QString& purpose);
     // "This app is <category>": category is "focus", "neutral", "distraction" or "ai"; "" resets the correction.
     Q_INVOKABLE void setAppCategory(const QString& app, const QString& category);
+
+    // ---- window titles (kept only at the highest tracking level) ---------------------------
+    // The pages of one app today that earned a place (a minute of time), most time first: title, minutes, category, visits,
+    // and "corrected" (the category the user chose for it, or empty).
+    Q_INVOKABLE QVariantList titlesFor(const QString& app);
+    // "This exact page is <category>"; an empty category takes the correction back (from now on).
+    Q_INVOKABLE void setTitleCategory(const QString& app, const QString& title, const QString& category);
+    // How long saved titles are kept, and apps whose titles are never recorded ("notepad, whatsapp").
+    Q_INVOKABLE void setTitleSettings(int retentionDays, const QString& excludedApps);
     Q_INVOKABLE void refreshTracking();
 
     Q_INVOKABLE void setTrackingEnabled(bool enabled);

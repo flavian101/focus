@@ -14,6 +14,7 @@ Sheet {
     property string workMode: "work"
     property string otherMode: "private"
     property string error: ""
+    property int titleDays: 30  // how long saved window titles are kept
 
     function clock(minute) {
         var h = Math.floor(minute / 60), m = minute % 60
@@ -26,6 +27,8 @@ Sheet {
         endMinute = p.endMinute !== undefined ? p.endMinute : 1020
         workMode = p.workMode || "work"
         otherMode = p.otherMode || "private"
+        titleDays = p.titleRetentionDays !== undefined ? p.titleRetentionDays : 30
+        titleAppsField.text = p.titleExcludedApps || ""
         roleField.text = backend.profile.role || ""
         purposeField.text = backend.profile.purpose || ""
         error = ""
@@ -133,7 +136,35 @@ Sheet {
         }
         Txt {
             width: parent.width; wrapMode: Text.Wrap; size: 12; dim: true
-            text: "Full detail keeps the app name (code, chrome). Category only keeps just \"40 minutes of distraction\", never which app. Full + counts also counts scrolls, key presses and clicks, as plain numbers: never which keys, never what you type. Every level except Off also notes how much of the time you were at the keyboard or mouse. Everything stays on this computer; window titles and typed text are never stored."
+            text: "Full detail keeps the app name (code, chrome). Category only keeps just \"40 minutes of distraction\", never which app. Full + counts also counts scrolls, key presses and clicks, as plain numbers (never which keys, never what you type) and keeps the titles of pages you spend a minute or more on. Every level except Off also notes how much of the time you were at the keyboard or mouse. Everything stays on this computer, and typed text is never stored."
+        }
+
+        // ---- window titles ---------------------------------------------------------------
+        Txt { text: "Window titles"; strong: true; size: 15 }
+        Row {
+            spacing: 8
+            Txt { anchors.verticalCenter: parent.verticalCenter; width: 130; text: "Keep titles for"; dim: true; size: 13 }
+            Repeater {
+                model: [{ days: 7, label: "7 days" }, { days: 30, label: "30 days" }, { days: 90, label: "90 days" }]
+                delegate: Rectangle {
+                    id: keepChip
+                    required property var modelData
+                    readonly property bool selected: root.titleDays === modelData.days
+                    height: 32; width: keepLabel.implicitWidth + 28; radius: 16
+                    color: selected ? Qt.alpha(Theme.accent, 0.2) : "transparent"
+                    border.width: 1; border.color: selected ? Theme.accent : Theme.border
+                    Behavior on color { ColorAnimation { duration: Theme.fast } }
+                    Behavior on border.color { ColorAnimation { duration: Theme.fast } }
+                    Txt { id: keepLabel; anchors.centerIn: parent; text: keepChip.modelData.label; size: 13; strong: true
+                          color: keepChip.selected ? Theme.accent : Theme.textDim }
+                    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.titleDays = keepChip.modelData.days }
+                }
+            }
+        }
+        Field { id: titleAppsField; width: parent.width; placeholderText: "Never record titles for these apps, e.g. notepad, whatsapp" }
+        Txt {
+            width: parent.width; wrapMode: Text.Wrap; size: 12; dim: true
+            text: "Titles are only kept at Full + counts, and only for pages you spend a minute or more on. Private browser windows, password managers and the apps above are always left out. Adding an app also deletes its saved titles. Deleting today's data deletes today's titles too."
         }
 
         Txt { visible: root.error !== ""; text: root.error; color: Theme.bad; size: 13 }
@@ -148,6 +179,7 @@ Sheet {
                     var ok = backend.setTrackingPolicy(root.workMode, root.otherMode, root.daysMask, root.startMinute, root.endMinute)
                     if (!ok) { root.error = "Those work hours do not make sense."; return }
                     backend.setProfile(roleField.text, purposeField.text)
+                    backend.setTitleSettings(root.titleDays, titleAppsField.text)
                     root.open = false
                 }
             }

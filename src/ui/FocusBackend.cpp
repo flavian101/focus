@@ -391,6 +391,45 @@ void FocusBackend::setProfile(const QString& role, const QString& purpose) {
     refreshTracking();
 }
 
+QVariantList FocusBackend::titlesFor(const QString& app) {
+    QVariantList out;
+    if (app.isEmpty()) return out;
+    const std::string key = app.toStdString();
+    int shown = 0;
+    for (const auto& t : controller_->titlesFor(today_.toStdString(), key)) {
+        if (shown++ >= 8) break;  // the most used pages: a list of thirty is not a list anyone reads
+        QVariantMap m;
+        m[QStringLiteral("title")]    = QString::fromStdString(t.title);
+        m[QStringLiteral("minutes")]  = t.seconds / 60.0;
+        m[QStringLiteral("visits")]   = t.visits;
+        m[QStringLiteral("category")] = QString::fromUtf8(focus::categoryName(t.category).data(), static_cast<int>(focus::categoryName(t.category).size()));
+        QString corrected;
+        for (const auto& r : controller_->titleRules()) {
+            if (r.app == t.app && r.title == t.title) corrected = QString::fromUtf8(focus::categoryName(r.category).data(), static_cast<int>(focus::categoryName(r.category).size()));
+        }
+        m[QStringLiteral("corrected")] = corrected;
+        out.push_back(m);
+    }
+    return out;
+}
+
+void FocusBackend::setTitleCategory(const QString& app, const QString& title, const QString& category) {
+    if (category.isEmpty()) {
+        controller_->clearTitleCategory(app.toStdString(), title.toStdString());
+    } else if (const auto c = focus::parseCategory(category.toStdString())) {
+        controller_->setTitleCategory(app.toStdString(), title.toStdString(), *c, today_.toStdString());
+    }
+    refreshActivity();
+}
+
+void FocusBackend::setTitleSettings(int retentionDays, const QString& excludedApps) {
+    std::vector<std::string> apps;
+    for (const QString& part : excludedApps.split(QLatin1Char(','), Qt::SkipEmptyParts)) apps.push_back(part.trimmed().toStdString());
+    controller_->setTitleSettings(retentionDays, apps);
+    refreshTracking();
+    refreshActivity();  // an app that was just excluded loses its pages from the list
+}
+
 void FocusBackend::setAppCategory(const QString& app, const QString& category) {
     if (category.isEmpty()) {
         controller_->clearAppCategory(app.toStdString());
@@ -416,6 +455,12 @@ void FocusBackend::refreshTracking() {
     m[QStringLiteral("days")]        = days;
     m[QStringLiteral("startMinute")] = p.schedule.startMinute;
     m[QStringLiteral("endMinute")]   = p.schedule.endMinute;
+    // what happens to saved window titles
+    const auto& titles = controller_->titleSettings();
+    m[QStringLiteral("titleRetentionDays")] = titles.retentionDays;
+    QStringList excluded;
+    for (const auto& app : titles.excludedApps) excluded << QString::fromStdString(app);
+    m[QStringLiteral("titleExcludedApps")]  = excluded.join(QStringLiteral(", "));
     m[QStringLiteral("startText")]   = QString::fromStdString(focus::clockText(p.schedule.startMinute));
     m[QStringLiteral("endText")]     = QString::fromStdString(focus::clockText(p.schedule.endMinute));
     trackingPolicy_ = m;
@@ -492,6 +537,23 @@ void FocusBackend::refreshActivity() {
         apps.push_back(am);
     }
     m[QStringLiteral("apps")] = apps;
+
+    // Stretches that looked like doom-scrolling or tab-hopping: a signal to look at, never a verdict. Longest first.
+    auto runs = controller_->doomScroll(today_.toStdString());
+    std::stable_sort(runs.begin(), runs.end(), [](const focus::DoomScrollRun& a, const focus::DoomScrollRun& b) { return a.minutes > b.minutes; });
+    QVariantList restless;
+    for (const auto& r : runs) {
+        QVariantMap rm;
+        rm[QStringLiteral("kind")]     = r.kind == focus::DoomScrollKind::Scrolling ? QStringLiteral("scrolling") : QStringLiteral("hopping");
+        rm[QStringLiteral("start")]    = minuteClock(r.startMinute);
+        rm[QStringLiteral("end")]      = minuteClock(r.endMinute + 1);
+        rm[QStringLiteral("minutes")]  = r.minutes;
+        rm[QStringLiteral("app")]      = QString::fromStdString(r.app);
+        rm[QStringLiteral("scrolls")]  = r.scrolls;
+        rm[QStringLiteral("switches")] = r.switches;
+        restless.push_back(rm);
+    }
+    m[QStringLiteral("restless")] = restless;
     activityDay_ = m;
     emit activityChanged();
 }

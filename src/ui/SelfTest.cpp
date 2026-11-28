@@ -18,6 +18,7 @@
 #include "storage/CheckInRepository.h"
 #include "storage/AiVisitRepository.h"
 #include "storage/SessionRepository.h"
+#include "storage/TitleRepository.h"
 #include "storage/TaskRepository.h"
 
 namespace {
@@ -177,6 +178,20 @@ void seedActivity(focus::Database& db) {
     int minute = 16 * 60 + 30;
     for (const char* app : small) { seg(minute / 60, minute % 60, (minute + 2) / 60, (minute + 2) % 60, C::Neutral, app); minute += 2; }
     focus::ActivityRepository(db).addSeconds(buckets);
+
+    // The pages behind the browser's time (the highest level keeps those that had a minute). The seconds stay within what
+    // the day's browser time under each label adds up to, as they would for real data.
+    auto page = [&](const char* title, C c, int minutes, int visits) {
+        focus::TitleSlice t;
+        t.day = today; t.app = "chrome"; t.title = title; t.category = c;
+        t.seconds = minutes * 60; t.activeSeconds = minutes * 40; t.visits = visits;
+        t.scrollEvents = c == C::Distraction ? minutes * 24 : minutes * 6;
+        return t;
+    };
+    focus::TitleRepository(db).addTitles({page("Claude", C::AiAssistant, 20, 4),
+                                          page("How to use Claude - YouTube", C::AiAssistant, 12, 2),   // guessed to be AI: it is a lecture
+                                          page("Funny cats - YouTube", C::Distraction, 18, 3),
+                                          page("Feed - Reddit", C::Distraction, 10, 5)});
 }
 
 int mustCount(const QVariantList& tasks) {
@@ -331,6 +346,9 @@ int runSelfTest(QApplication&, const QString& screenshotDir) {
     check(!day.value(QStringLiteral("apps")).toList().isEmpty() &&
           day.value(QStringLiteral("apps")).toList().first().toMap().value(QStringLiteral("app")).toString() == QLatin1String("code"),
           "code is the most used app");
+    check(!day.value(QStringLiteral("restless")).toList().isEmpty() &&
+              day.value(QStringLiteral("restless")).toList().first().toMap().value(QStringLiteral("kind")).toString() == QLatin1String("scrolling"),
+          "a fifteen minute stretch of scrolling a feed is flagged");
     window->setProperty("tab", QStringLiteral("activity"));
     wait(1700);
     shot(window, screenshotDir, "9-activity");
@@ -341,6 +359,42 @@ int runSelfTest(QApplication&, const QString& screenshotDir) {
         wait(700);
         shot(window, screenshotDir, "9c-activity-row-open");
     }
+    // ---- the pages inside an app, and correcting one ------------------------------------
+    const auto pages = backend.titlesFor(QStringLiteral("chrome"));
+    check(pages.size() == 4, "the browser's pages are listed");
+    check(!pages.isEmpty() && pages.first().toMap().value(QStringLiteral("title")).toString() == QLatin1String("Claude"),
+          "the page with the most time comes first");
+    check(backend.titlesFor(QString()).isEmpty() && backend.titlesFor(QStringLiteral("explorer")).isEmpty(), "an app with no pages has none");
+    if (auto* page = window->findChild<QObject*>(QStringLiteral("activityPage"))) {
+        QMetaObject::invokeMethod(page, "expandPage", Q_ARG(QVariant, 2), Q_ARG(QVariant, QStringLiteral("How to use Claude - YouTube")));
+        wait(900);
+        shot(window, screenshotDir, "9d-activity-pages");
+    }
+    const double aiBefore    = backend.activityDay().value(QStringLiteral("aiMinutes")).toDouble();
+    const double focusBefore = backend.activityDay().value(QStringLiteral("focusMinutes")).toDouble();
+    backend.setTitleCategory(QStringLiteral("chrome"), QStringLiteral("How to use Claude - YouTube"), QStringLiteral("focus"));
+    wait(900);
+    check(backend.activityDay().value(QStringLiteral("aiMinutes")).toDouble() < aiBefore - 11 &&
+              backend.activityDay().value(QStringLiteral("focusMinutes")).toDouble() > focusBefore + 11,
+          "correcting one video moves its twelve minutes from AI to Focus in the day's totals");
+    bool corrected = false;
+    for (const auto& p : backend.titlesFor(QStringLiteral("chrome"))) {
+        const auto m = p.toMap();
+        if (m.value(QStringLiteral("title")).toString() == QLatin1String("How to use Claude - YouTube"))
+            corrected = m.value(QStringLiteral("corrected")).toString() == QLatin1String("focus") && m.value(QStringLiteral("category")).toString() == QLatin1String("focus");
+    }
+    check(corrected, "the page shows as corrected, and as Focus");
+    shot(window, screenshotDir, "9e-activity-corrected");
+
+    check(backend.trackingPolicy().value(QStringLiteral("titleRetentionDays")).toInt() == 30, "titles are kept for 30 days by default");
+    backend.setTitleSettings(14, QStringLiteral(" notepad , whatsapp ,, "));
+    check(backend.trackingPolicy().value(QStringLiteral("titleRetentionDays")).toInt() == 14 &&
+              backend.trackingPolicy().value(QStringLiteral("titleExcludedApps")).toString() == QLatin1String("notepad, whatsapp"),
+          "title settings are saved, tidied and shown back");
+    backend.setTitleSettings(30, QString());
+    check(backend.trackingPolicy().value(QStringLiteral("titleExcludedApps")).toString().isEmpty(), "and the list can be cleared");
+    // 'chrome' is the third row of the list; the pages above are about it, so reopen the plain app correction below on another app
+
     const double distractionBefore = backend.activityDay().value(QStringLiteral("distractionMinutes")).toDouble();
     backend.setAppCategory(QStringLiteral("explorer"), QStringLiteral("distraction"));
     const double distractionAfter = backend.activityDay().value(QStringLiteral("distractionMinutes")).toDouble();

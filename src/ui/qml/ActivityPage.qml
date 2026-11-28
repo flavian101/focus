@@ -15,8 +15,18 @@ Item {
     onActiveChanged: if (active) backend.refreshActivity()
 
     readonly property var d: backend.activityDay
-    // used by the self-test to show an opened row
-    function expandApp(index) { var item = appList.itemAtIndex(index); if (item) item.open = true }
+    // Which app row, and which page inside it, is open. Kept here and not in the rows because the list is rebuilt
+    // every half minute as the numbers change: a row that remembered it itself would close under the user's finger.
+    property string openKey: ""
+    property string openPage: ""
+    // used by the self-test to show an opened row, and a page inside it
+    function expandApp(index) { var item = appList.itemAtIndex(index); if (item) root.openKey = item.key }
+    function expandPage(index, title) {
+        var item = appList.itemAtIndex(index)
+        if (!item) return
+        root.openKey = item.key
+        root.openPage = item.key + "/" + title
+    }
     property bool confirmDelete: false
 
     // 35070 -> "35k", 2204 -> "2.2k": the cards are narrow
@@ -84,6 +94,24 @@ Item {
                      : root.d.hasInputCounts ? root.compact(root.d.keys) + " keys · " + root.compact(root.d.scrolls) + " scrolls"
                      : "of focus time had input"
             }
+        }
+
+        // ---- stretches that looked like doom-scrolling or tab-hopping, only when there are some ----------
+        Txt {
+            readonly property var runs: root.d.restless !== undefined ? root.d.restless : []
+            function describe(r) {
+                var where = (r.app !== "" ? " in " + r.app : "")
+                return r.kind === "scrolling"
+                    ? "scrolling " + r.start + "–" + r.end + where + " (" + r.minutes + " min" + (r.scrolls > 0 ? ", " + root.compact(r.scrolls) + " scrolls" : "") + ")"
+                    : "hopping between windows " + r.start + "–" + r.end + " (" + r.minutes + " min, " + r.switches + " changes)"
+            }
+            Layout.fillWidth: true
+            visible: runs.length > 0
+            wrapMode: Text.Wrap
+            text: runs.length === 0 ? ""   // not shown, but the binding still runs: never look inside an empty list
+                  : "Worth a look: " + describe(runs[0]) + (runs.length > 1 ? "  ·  and " + describe(runs[1]) : "")
+                    + (runs.length > 2 ? "  ·  +" + (runs.length - 2) + " more" : "")
+            color: Theme.warn; size: 13
         }
 
         // ---- the day, hour by hour, and the apps ---------------------------------------------
@@ -207,10 +235,22 @@ Item {
                         required property var modelData
                         required property int index
                         property bool ready: false
-                        property bool open: false
+                        readonly property string key: modelData.name + "/" + modelData.category
+                        readonly property bool open: root.openKey === key
                         readonly property bool editable: !modelData.private
+                        // The pages of this app that earned a place. Reading root.d makes it refresh with the numbers.
+                        // Only this row's label: "chrome (AI)" lists the AI pages, "chrome (distraction)" the distracting ones.
+                        property var pages: {
+                            root.d
+                            if (!open) return []
+                            return backend.titlesFor(modelData.name).filter(function (p) { return p.category === modelData.category })
+                        }
                         width: ListView.view.width - 14   // leave room for the scrollbar
-                        height: open ? 84 : 38
+                        height: open ? 84 + pagesBlock.height : 38
+                        // Once a row (or a page inside it) has finished opening, bring it into view: its buttons are at the bottom.
+                        Timer { id: revealTimer; interval: 320; onTriggered: appList.positionViewAtIndex(appRow.index, ListView.Beginning) }
+                        onOpenChanged: if (open) revealTimer.restart()
+                        Connections { target: root; function onOpenPageChanged() { if (appRow.open && root.openPage !== "") revealTimer.restart() } }
                         Behavior on height { NumberAnimation { duration: 260; easing.type: Easing.OutCubic } }
                         clip: true
                         // rows grow in one after another, but never wait long: only the first dozen are staggered
@@ -222,7 +262,7 @@ Item {
                         Txt { visible: appRow.modelData.rule !== ""; anchors.right: mins.left; anchors.rightMargin: 8
                               text: "corrected"; size: 11; color: Theme.accent }
                         MouseArea { x: 0; y: 0; width: parent.width; height: 38; enabled: appRow.editable
-                                    cursorShape: Qt.PointingHandCursor; onClicked: appRow.open = !appRow.open }
+                                    cursorShape: Qt.PointingHandCursor; onClicked: root.openKey = appRow.open ? "" : appRow.key }
 
                         // "This app is ..." choices, shown when the row is opened
                         Row {
@@ -253,6 +293,64 @@ Item {
                                             onClicked: backend.setAppCategory(appRow.modelData.name, "") }
                             }
                         }
+                        // Pages inside this app: only the ones that had a minute of your time, and only at the highest level.
+                        Column {
+                            id: pagesBlock
+                            x: 20; y: 84
+                            width: parent.width - 20
+                            spacing: 2
+                            visible: appRow.pages.length > 0
+                            height: visible ? implicitHeight : 0
+                            Txt { text: "Pages  ·  click one to correct it"; dim: true; size: 11; bottomPadding: 4 }
+                            Repeater {
+                                model: appRow.pages
+                                delegate: Item {
+                                    id: pageRow
+                                    required property var modelData
+                                    readonly property string pkey: appRow.key + "/" + modelData.title
+                                    readonly property bool open: root.openPage === pkey
+                                    width: pagesBlock.width
+                                    height: open ? 64 : 26
+                                    Behavior on height { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
+                                    clip: true
+                                    Rectangle { x: 0; y: 8; width: 8; height: 8; radius: 4; color: Theme.categoryColor(pageRow.modelData.category) }
+                                    Txt { x: 16; width: parent.width - 16 - pageMins.width - 8; text: pageRow.modelData.title; size: 12; elide: Text.ElideRight }
+                                    Txt { id: pageMins; anchors.right: parent.right; text: root.minutesText(pageRow.modelData.minutes); dim: true; size: 12 }
+                                    Txt { visible: pageRow.modelData.corrected !== ""; anchors.right: pageMins.left; anchors.rightMargin: 8
+                                          text: "corrected"; size: 10; color: Theme.accent }
+                                    MouseArea { x: 0; y: 0; width: parent.width; height: 26; cursorShape: Qt.PointingHandCursor
+                                                onClicked: root.openPage = pageRow.open ? "" : pageRow.pkey }
+                                    Row {
+                                        x: 16; y: 32; spacing: 5; opacity: pageRow.open ? 1 : 0
+                                        Behavior on opacity { NumberAnimation { duration: 160 } }
+                                        Repeater {
+                                            model: [{ key: "focus", label: "Focus" }, { key: "neutral", label: "Other" },
+                                                    { key: "distraction", label: "Distraction" }, { key: "ai", label: "AI" }]
+                                            delegate: Rectangle {
+                                                id: pagePick
+                                                required property var modelData
+                                                readonly property bool current: pageRow.modelData.category === modelData.key
+                                                height: 24; width: pagePickText.implicitWidth + 18; radius: 12
+                                                color: current ? Qt.alpha(Theme.categoryColor(modelData.key), 0.25) : "transparent"
+                                                border.width: 1; border.color: current ? Theme.categoryColor(modelData.key) : Theme.border
+                                                Txt { id: pagePickText; anchors.centerIn: parent; text: pagePick.modelData.label; size: 11; strong: true
+                                                      color: pagePick.current ? Theme.categoryColor(pagePick.modelData.key) : Theme.textDim }
+                                                MouseArea { anchors.fill: parent; enabled: pageRow.open; cursorShape: Qt.PointingHandCursor
+                                                            onClicked: backend.setTitleCategory(appRow.modelData.name, pageRow.modelData.title, pagePick.modelData.key) }
+                                            }
+                                        }
+                                        Rectangle {
+                                            visible: pageRow.modelData.corrected !== ""
+                                            height: 24; width: pageResetText.implicitWidth + 18; radius: 12
+                                            color: "transparent"; border.width: 1; border.color: Theme.border
+                                            Txt { id: pageResetText; anchors.centerIn: parent; text: "Reset"; size: 11; dim: true }
+                                            MouseArea { anchors.fill: parent; enabled: pageRow.open; cursorShape: Qt.PointingHandCursor
+                                                        onClicked: backend.setTitleCategory(appRow.modelData.name, pageRow.modelData.title, "") }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         Rectangle {
                             x: 20; y: 26; height: 4; radius: 2; color: Qt.alpha(Theme.categoryColor(appRow.modelData.category), 0.85)
                             width: appRow.ready ? (parent.width - 20) * appRow.modelData.share : 0
@@ -275,7 +373,10 @@ Item {
                        : backend.trackingMode === "work" ? "Tracking: full detail (app names). "
                        : backend.trackingMode === "private" ? "Tracking: category only right now, no app names. "
                        : "Tracking is off right now by your schedule. ")
-                      + "Everything stays on this computer. Window titles and typed text are never stored."
+                      + (backend.trackingMode === "detailed"
+                         ? "Everything stays on this computer. Titles of pages you spend a minute or more on are kept for " + backend.trackingPolicy.titleRetentionDays
+                           + " days (and go when you delete today's data). Typed text is never stored."
+                         : "Everything stays on this computer. Window titles and typed text are never stored.")
                 dim: true; size: 12
             }
             PillButton {
