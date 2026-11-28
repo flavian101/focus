@@ -21,4 +21,8 @@ NormalizedTitle normalizeTitle(std::string_view processName, std::string_view ti
 
 constexpr std::size_t kMaxTitleBytes = 120;
 
+// Apps whose window titles are NEVER recorded, whatever the tracking level or the user's own list: password managers
+// and authenticators, whose titles can name accounts and sites. Takes a normalised app name ("keepass").
+bool titleNeverRecorded(std::string_view normalizedApp);
+
 }  // namespace focus

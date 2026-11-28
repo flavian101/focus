@@ -1,5 +1,7 @@
 #include "services/ActivityClassifier.h"
 
+#include "services/TitleNormalizer.h"
+
 #include <algorithm>
 #include <array>
 #include <string_view>
@@ -53,9 +55,24 @@ ActivityClassifier::ActivityClassifier(std::vector<ActivityRule> rules) : rules_
     }
 }
 
+void ActivityClassifier::setTitleRules(const std::vector<TitleRule>& rules) {
+    titleRules_.clear();
+    for (const auto& r : rules) {
+        if (!r.app.empty() && !r.title.empty() && r.category != ActivityCategory::Away) titleRules_[{r.app, r.title}] = r.category;
+    }
+}
+
 ActivityCategory ActivityClassifier::classify(const ForegroundWindow& window) const {
     const std::string process = normalizedProcessName(window.processName);
     const std::string title   = lowerAscii(window.title);
+
+    if (!titleRules_.empty()) {
+        const NormalizedTitle page = normalizeTitle(window.processName, window.title);
+        if (!page.privateWindow && !page.text.empty()) {
+            const auto rule = titleRules_.find({process, page.text});
+            if (rule != titleRules_.end()) return rule->second;  // the user pointed at this very page
+        }
+    }
 
     ActivityCategory fromRules = ActivityCategory::Neutral;
     for (const auto& r : rules_) {

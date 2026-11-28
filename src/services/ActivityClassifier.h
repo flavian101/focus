@@ -1,6 +1,7 @@
 #pragma once
 #include <map>
 #include <string>
+#include <utility>
 #include <string_view>
 #include <vector>
 
@@ -39,12 +40,20 @@ public:
     // or a video feed in a tab is still recognised. Keys are normalised app names ("code", not "Code.exe").
     void setOverrides(std::map<std::string, ActivityCategory> overrides) { overrides_ = std::move(overrides); }
 
+    // The user's per-PAGE corrections: "this exact page is <category>". Keyed by app and normalised title, so
+    // "(3) Lecture 3 - YouTube - Google Chrome" matches the rule for "Lecture 3 - YouTube". They win over everything,
+    // the browser exception above included, because the user pointed at this very page. This is what fixes the
+    // guess "a video with Claude in the title is an AI tool" for the one video that is actually a lecture.
+    // Private windows are never matched. Replaces any earlier list.
+    void setTitleRules(const std::vector<TitleRule>& rules);
+
     // AI tools first, then distractions, then focus tools.
     static std::vector<ActivityRule> defaultRules();
 
 private:
     std::vector<ActivityRule> rules_;
     std::map<std::string, ActivityCategory> overrides_;
+    std::map<std::pair<std::string, std::string>, ActivityCategory> titleRules_;  // (app, normalised title)
 };
 
 }  // namespace focus

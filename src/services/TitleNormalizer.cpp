@@ -157,4 +157,10 @@ NormalizedTitle normalizeTitle(std::string_view processName, std::string_view ra
     return out;
 }
 
+bool titleNeverRecorded(std::string_view normalizedApp) {
+    static constexpr std::array<std::string_view, 11> kNever = {"keepass",  "keepassxc", "1password", "bitwarden", "lastpass", "dashlane",
+                                                                "enpass",   "roboform",  "nordpass",  "protonpass", "authy"};
+    return std::find(kNever.begin(), kNever.end(), normalizedApp) != kNever.end();
+}
+
 }  // namespace focus
