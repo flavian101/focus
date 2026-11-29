@@ -1,6 +1,7 @@
 #include "storage/ActivityRepository.h"
 
 #include <algorithm>
+#include <utility>
 
 namespace focus {
 

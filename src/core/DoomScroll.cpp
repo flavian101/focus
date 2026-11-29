@@ -1,7 +1,9 @@
 #include "core/DoomScroll.h"
 
 #include <algorithm>
+#include <array>
 #include <map>
+#include <utility>
 
 namespace focus {
 

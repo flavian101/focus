@@ -1,5 +1,7 @@
 #include <doctest/doctest.h>
 
+#include <utility>
+
 #include "services/TitleNormalizer.h"
 
 using namespace focus;
