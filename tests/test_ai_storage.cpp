@@ -185,7 +185,7 @@ TEST_CASE("upgrading a v7 database keeps sessions and tasks, as assisted with no
     CHECK(db.userVersion() == 7);
 
     migrate(db);
-    CHECK(db.userVersion() == 9);
+    CHECK(db.userVersion() == 10);
     auto sessions = SessionRepository(db).recent(5);
     REQUIRE(sessions.size() == 1);
     CHECK(sessions[0].aiMode == AiMode::Assisted);               // what everything before this behaved as

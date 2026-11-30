@@ -316,7 +316,7 @@ TEST_CASE("upgrading a v8 database keeps everything, and starts with no titles a
     CHECK(db.userVersion() == 8);
 
     migrate(db);
-    CHECK(db.userVersion() == 9);
+    CHECK(db.userVersion() == 10);
     CHECK(ActivityRepository(db).forDay("2026-11-23").at(0).seconds == 45);
     CHECK(TitleRepository(db).forDay("2026-11-23").empty());
     CHECK(TitleRuleRepository(db).all().empty());

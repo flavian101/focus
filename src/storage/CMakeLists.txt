@@ -10,6 +10,7 @@ add_library(focus_storage STATIC
   ActivityRepository.cpp
   AiVisitRepository.cpp
   TitleRepository.cpp
+  TitleSuggestionRepository.cpp
   AppRuleRepository.cpp
 )
 target_link_libraries(focus_storage PUBLIC focus_core PRIVATE SQLite3::SQLite3)

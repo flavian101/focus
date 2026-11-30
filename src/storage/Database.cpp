@@ -41,6 +41,11 @@ Statement& Statement::bind(int index, const std::string& value) {
     return *this;
 }
 
+Statement& Statement::bindReal(int index, double value) {
+    if (sqlite3_bind_double(stmt_, index, value) != SQLITE_OK) fail(db_, "bind real");
+    return *this;
+}
+
 Statement& Statement::bindNull(int index) {
     if (sqlite3_bind_null(stmt_, index) != SQLITE_OK) fail(db_, "bind null");
     return *this;
@@ -63,6 +68,8 @@ void Statement::run() {
 }
 
 std::int64_t Statement::columnInt(int index) const { return sqlite3_column_int64(stmt_, index); }
+
+double Statement::columnReal(int index) const { return sqlite3_column_double(stmt_, index); }
 
 std::string Statement::columnText(int index) const {
     const auto* text = sqlite3_column_text(stmt_, index);

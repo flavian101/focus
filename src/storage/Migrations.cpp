@@ -9,7 +9,7 @@ namespace {
 
 // Rule: never edit a step that has shipped. To change the schema, append a new step.
 // Step N takes the database from version N to version N+1.
-constexpr std::array<const char*, 9> kSteps = {
+constexpr std::array<const char*, 10> kSteps = {
     // v0 -> v1
     R"sql(
     CREATE TABLE sessions (
@@ -163,6 +163,24 @@ constexpr std::array<const char*, 9> kSteps = {
         title      TEXT    NOT NULL CHECK (length(title) > 0),
         category   TEXT    NOT NULL CHECK (category IN ('focus', 'neutral', 'distraction', 'ai')),
         created_at INTEGER NOT NULL,
+        PRIMARY KEY (app, title)
+    ) WITHOUT ROWID;
+    )sql",
+    // v9 -> v10: what the local model made of each page, and what the user did about it. The model only ever SUGGESTS a
+    // label; nothing changes until the user accepts one. Every verdict is remembered with the model that gave it, so a page
+    // is not asked about twice. `day` is the day the page was seen: suggestions contain titles, so they are deleted with that
+    // day, with the retention period, and when an app's titles are excluded, exactly like the titles themselves.
+    R"sql(
+    CREATE TABLE title_suggestions (
+        app        TEXT    NOT NULL,
+        title      TEXT    NOT NULL CHECK (length(title) > 0),
+        day        TEXT    NOT NULL,
+        model      TEXT    NOT NULL,
+        status     TEXT    NOT NULL CHECK (status IN ('pending', 'agreed', 'unsure', 'dismissed', 'accepted')),
+        category   TEXT             CHECK (category IS NULL OR category IN ('focus', 'neutral', 'distraction', 'ai')),
+        confidence REAL    NOT NULL DEFAULT 0 CHECK (confidence >= 0 AND confidence <= 1),
+        created_at INTEGER NOT NULL,
+        CHECK ((status IN ('pending', 'dismissed', 'accepted')) = (category IS NOT NULL)),
         PRIMARY KEY (app, title)
     ) WITHOUT ROWID;
     )sql",

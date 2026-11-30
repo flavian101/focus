@@ -22,6 +22,7 @@ add_executable(focus_tests
   test_qt_keywords.cpp
   test_title_normalizer.cpp
   test_title_rules.cpp
+  test_suggestion_storage.cpp
   test_title_storage.cpp
   test_title_tracker.cpp
   test_tracking.cpp

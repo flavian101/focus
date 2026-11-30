@@ -29,6 +29,8 @@ public:
 
     Statement& bind(int index, std::int64_t value);
     Statement& bind(int index, const std::string& value);
+    // Not an overload of bind(): with one, every existing bind(1, someInt) would become ambiguous.
+    Statement& bindReal(int index, double value);
     Statement& bindNull(int index);
 
     void reset();  // forget the last run and its bound values, so the statement can be used again
@@ -36,6 +38,7 @@ public:
     void run();   // for INSERT/UPDATE/DDL: step once and expect "finished"
 
     std::int64_t columnInt(int index) const;  // columns are numbered from 0
+    double columnReal(int index) const;
     std::string columnText(int index) const;
     bool columnIsNull(int index) const;
 
