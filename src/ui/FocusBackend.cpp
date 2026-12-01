@@ -391,6 +391,86 @@ void FocusBackend::setProfile(const QString& role, const QString& purpose) {
     refreshTracking();
 }
 
+FocusBackend::~FocusBackend() { stopReviewPass(); }
+
+QString FocusBackend::modelStatus() const {
+    if (!model_ || !model_->ready()) return QStringLiteral("No local model");
+    return QStringLiteral("Using ") + QString::fromStdString(model_->name());
+}
+
+void FocusBackend::stopReviewPass() {
+    cancelPass_->store(true);
+    if (pass_.valid()) pass_.wait();  // the worker checks the flag between pages, so this is at most one answer
+    pass_ = {};
+    cancelPass_ = std::make_shared<std::atomic<bool>>(false);
+}
+
+void FocusBackend::setLocalModel(std::unique_ptr<focus::LocalModel> model) {
+    stopReviewPass();  // a question in progress belongs to the old model
+    model_ = std::move(model);
+    emit activityChanged();
+}
+
+void FocusBackend::startReviewPass() {
+    if (!model_ || !model_->ready() || pass_.valid()) return;
+    // Focus time is when you need the machine: the model waits until the session is over.
+    if (snap_.phase == focus::Phase::Focusing || snap_.phase == focus::Phase::Paused) return;
+
+    passModel_ = model_->name();
+    passDay_   = today_.toStdString();
+    auto pages = controller_->pagesToReview(passDay_, passModel_, 3);  // a few at a time keeps the machine free for you
+    if (pages.empty()) return;
+
+    focus::LocalModel* model = model_.get();
+    const auto context       = controller_->modelContext();
+    const auto cancel        = cancelPass_;
+    pass_ = std::async(std::launch::async, [model, pages = std::move(pages), context, cancel] {
+        std::vector<focus::SessionController::ReviewOutcome> outcomes;
+        for (const auto& page : pages) {
+            if (cancel->load()) break;
+            outcomes.push_back({page, model->label(page, context)});
+        }
+        return outcomes;
+    });
+}
+
+void FocusBackend::collectReviewPass() {
+    if (!pass_.valid() || pass_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+    try {
+        const auto outcomes = pass_.get();
+        controller_->storeVerdicts(passDay_, passModel_, outcomes);
+    } catch (const std::exception&) {
+        // a model that fails leaves the pages unasked, to be tried again later; it must never take the app down
+    }
+    pass_ = {};
+    refreshActivity();
+}
+
+void FocusBackend::reviewPagesNow() {
+    if (!model_ || !model_->ready()) return;
+    if (pass_.valid()) {
+        pass_.wait();
+        collectReviewPass();
+    }
+    const std::string day = today_.toStdString();
+    std::vector<focus::SessionController::ReviewOutcome> outcomes;
+    for (const auto& page : controller_->pagesToReview(day, model_->name(), 20)) outcomes.push_back({page, model_->label(page, controller_->modelContext())});
+    controller_->storeVerdicts(day, model_->name(), outcomes);
+    refreshActivity();
+}
+
+bool FocusBackend::acceptSuggestion(const QString& app, const QString& title) {
+    const bool ok = controller_->acceptSuggestion(app.toStdString(), title.toStdString(), today_.toStdString());
+    refreshActivity();
+    return ok;
+}
+
+bool FocusBackend::dismissSuggestion(const QString& app, const QString& title) {
+    const bool ok = controller_->dismissSuggestion(app.toStdString(), title.toStdString());
+    refreshActivity();
+    return ok;
+}
+
 QVariantList FocusBackend::titlesFor(const QString& app) {
     QVariantList out;
     if (app.isEmpty()) return out;
@@ -408,6 +488,15 @@ QVariantList FocusBackend::titlesFor(const QString& app) {
             if (r.app == t.app && r.title == t.title) corrected = QString::fromUtf8(focus::categoryName(r.category).data(), static_cast<int>(focus::categoryName(r.category).size()));
         }
         m[QStringLiteral("corrected")] = corrected;
+        // What the local model thinks it is, if it disagrees and is sure enough. The user decides: nothing has changed.
+        QString suggested;
+        double suggestedConfidence = 0;
+        if (const auto s = controller_->suggestionFor(t.app, t.title)) {
+            suggested           = QString::fromUtf8(focus::categoryName(s->category).data(), static_cast<int>(focus::categoryName(s->category).size()));
+            suggestedConfidence = s->confidence;
+        }
+        m[QStringLiteral("suggested")]           = suggested;
+        m[QStringLiteral("suggestedConfidence")] = suggestedConfidence;
         out.push_back(m);
     }
     return out;
@@ -554,6 +643,7 @@ void FocusBackend::refreshActivity() {
         restless.push_back(rm);
     }
     m[QStringLiteral("restless")] = restless;
+    m[QStringLiteral("suggestionCount")] = static_cast<int>(controller_->suggestionsFor(today_.toStdString()).size());
     activityDay_ = m;
     emit activityChanged();
 }
@@ -619,6 +709,8 @@ void FocusBackend::onTick() {
     } catch (const focus::StorageError& e) {
         emit errorOccurred(QString::fromUtf8(e.what()));
     }
+    collectReviewPass();  // cheap: only looks whether the model has finished
+    if (tickCount_ % 120 == 60) startReviewPass();  // every couple of minutes, a few pages at a time
     if (tickCount_ % 30 == 0) {
         refreshActivity();
         refreshTracking();  // the mode follows the clock: work hours end, private time begins

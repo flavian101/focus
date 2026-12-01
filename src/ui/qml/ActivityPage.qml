@@ -34,6 +34,7 @@ Item {
         n = n || 0
         return n >= 10000 ? Math.round(n / 1000) + "k" : n >= 1000 ? (n / 1000).toFixed(1) + "k" : n.toString()
     }
+    function labelFor(key) { return key === "focus" ? "Focus" : key === "distraction" ? "Distraction" : key === "ai" ? "AI" : "Other" }
     function minutesText(v) {
         v = v || 0
         return v >= 60 ? Math.floor(v / 60) + "h " + Math.round(v % 60) + "m" : Math.round(v) + "m"
@@ -112,6 +113,14 @@ Item {
                   : "Worth a look: " + describe(runs[0]) + (runs.length > 1 ? "  ·  and " + describe(runs[1]) : "")
                     + (runs.length > 2 ? "  ·  +" + (runs.length - 2) + " more" : "")
             color: Theme.warn; size: 13
+        }
+
+        // ---- pages the local model has a suggestion for, only when there are some ----------------------
+        Txt {
+            Layout.fillWidth: true
+            visible: root.d.suggestionCount !== undefined && root.d.suggestionCount > 0
+            text: root.d.suggestionCount + (root.d.suggestionCount === 1 ? " page has" : " pages have") + " a suggested label  ·  open an app below to review. Nothing changes until you accept."
+            color: Theme.accent; size: 13
         }
 
         // ---- the day, hour by hour, and the apps ---------------------------------------------
@@ -309,8 +318,9 @@ Item {
                                     required property var modelData
                                     readonly property string pkey: appRow.key + "/" + modelData.title
                                     readonly property bool open: root.openPage === pkey
+                                    readonly property bool hasSuggestion: modelData.suggested !== undefined && modelData.suggested !== ""
                                     width: pagesBlock.width
-                                    height: open ? 64 : 26
+                                    height: open ? (hasSuggestion ? 96 : 64) : 26
                                     Behavior on height { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
                                     clip: true
                                     Rectangle { x: 0; y: 8; width: 8; height: 8; radius: 4; color: Theme.categoryColor(pageRow.modelData.category) }
@@ -318,10 +328,35 @@ Item {
                                     Txt { id: pageMins; anchors.right: parent.right; text: root.minutesText(pageRow.modelData.minutes); dim: true; size: 12 }
                                     Txt { visible: pageRow.modelData.corrected !== ""; anchors.right: pageMins.left; anchors.rightMargin: 8
                                           text: "corrected"; size: 10; color: Theme.accent }
+                                    Txt { visible: pageRow.hasSuggestion && pageRow.modelData.corrected === ""; anchors.right: pageMins.left; anchors.rightMargin: 8
+                                          text: "suggested"; size: 10; color: Theme.accent }
+                                    // What the local model thinks, when it disagrees. Nothing has changed until you take it.
+                                    Row {
+                                        visible: pageRow.hasSuggestion
+                                        x: 16; y: 30; spacing: 8; opacity: pageRow.open ? 1 : 0
+                                        Behavior on opacity { NumberAnimation { duration: 160 } }
+                                        Txt { anchors.verticalCenter: parent.verticalCenter; size: 11; color: Theme.accent
+                                              text: "Suggested: " + root.labelFor(pageRow.modelData.suggested)
+                                                    + (pageRow.modelData.suggestedConfidence >= 0.85 ? "  (pretty sure)" : "  (fairly sure)") }
+                                        Rectangle {
+                                            height: 24; width: acceptText.implicitWidth + 18; radius: 12
+                                            color: Qt.alpha(Theme.accent, 0.22); border.width: 1; border.color: Theme.accent
+                                            Txt { id: acceptText; anchors.centerIn: parent; text: "Accept"; size: 11; strong: true; color: Theme.accent }
+                                            MouseArea { anchors.fill: parent; enabled: pageRow.open; cursorShape: Qt.PointingHandCursor
+                                                        onClicked: backend.acceptSuggestion(appRow.modelData.name, pageRow.modelData.title) }
+                                        }
+                                        Rectangle {
+                                            height: 24; width: ignoreText.implicitWidth + 18; radius: 12
+                                            color: "transparent"; border.width: 1; border.color: Theme.border
+                                            Txt { id: ignoreText; anchors.centerIn: parent; text: "Ignore"; size: 11; dim: true }
+                                            MouseArea { anchors.fill: parent; enabled: pageRow.open; cursorShape: Qt.PointingHandCursor
+                                                        onClicked: backend.dismissSuggestion(appRow.modelData.name, pageRow.modelData.title) }
+                                        }
+                                    }
                                     MouseArea { x: 0; y: 0; width: parent.width; height: 26; cursorShape: Qt.PointingHandCursor
                                                 onClicked: root.openPage = pageRow.open ? "" : pageRow.pkey }
                                     Row {
-                                        x: 16; y: 32; spacing: 5; opacity: pageRow.open ? 1 : 0
+                                        x: 16; y: pageRow.hasSuggestion ? 62 : 32; spacing: 5; opacity: pageRow.open ? 1 : 0
                                         Behavior on opacity { NumberAnimation { duration: 160 } }
                                         Repeater {
                                             model: [{ key: "focus", label: "Focus" }, { key: "neutral", label: "Other" },

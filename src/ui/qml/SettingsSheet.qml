@@ -166,6 +166,10 @@ Sheet {
             width: parent.width; wrapMode: Text.Wrap; size: 12; dim: true
             text: "Titles are only kept at Full + counts, and only for pages you spend a minute or more on. Private browser windows, password managers and the apps above are always left out. Adding an app also deletes its saved titles. Deleting today's data deletes today's titles too."
         }
+        Txt {
+            width: parent.width; wrapMode: Text.Wrap; size: 12; dim: true
+            text: "Local model: " + backend.modelStatus + ". A model that runs on this computer can suggest a label for a page you spend time on. It only suggests: nothing changes until you accept, nothing is sent anywhere, and it waits until a focus session is over."
+        }
 
         Txt { visible: root.error !== ""; text: root.error; color: Theme.bad; size: 13 }
         Row {

@@ -5,12 +5,15 @@
 #include <QTimer>
 #include <QVariantList>
 #include <QVariantMap>
+#include <atomic>
 #include <chrono>
+#include <future>
 #include <memory>
 #include <string>
 
 #include "controller/SessionController.h"
 #include "core/ActivitySource.h"
+#include "core/LocalModel.h"
 #include "storage/Database.h"
 
 // The only bridge between QML and C++. QML reads properties and calls the Q_INVOKABLE methods;
@@ -58,12 +61,20 @@ class FocusBackend : public QObject {
     // --- appearance (saved between runs) ------------------------------------------------------
     Q_PROPERTY(bool darkMode READ darkMode WRITE setDarkMode NOTIFY appearanceChanged)
     Q_PROPERTY(QString accent READ accent WRITE setAccent NOTIFY appearanceChanged)
+    Q_PROPERTY(QString modelStatus READ modelStatus NOTIFY activityChanged)  // "No local model" or "Using <name>"
 
 public:
     // persistSettings=false keeps tests from writing the user's settings file.
     FocusBackend(const std::string& dbPath, std::unique_ptr<focus::ActivitySource> source,
                  bool persistSettings = true, QObject* parent = nullptr);
+    ~FocusBackend() override;  // cancels and waits for a model that is still thinking, so it never outlives what it uses
 
+    // The local model that suggests labels for pages. None (the default) means nothing is ever asked or suggested. Waits for a
+    // question in progress first. The backend asks in the background, never during a focus session, and only ever stores
+    // SUGGESTIONS: nothing changes until the user accepts one.
+    void setLocalModel(std::unique_ptr<focus::LocalModel> model);
+
+    QString modelStatus() const;
     QString phase() const;
     QString goal() const;
     QString approach() const;
@@ -141,6 +152,12 @@ public:
     Q_INVOKABLE void setTitleCategory(const QString& app, const QString& title, const QString& category);
     // How long saved titles are kept, and apps whose titles are never recorded ("notepad, whatsapp").
     Q_INVOKABLE void setTitleSettings(int retentionDays, const QString& excludedApps);
+
+    // ---- suggestions from the local model ----------------------------------------------------
+    Q_INVOKABLE bool acceptSuggestion(const QString& app, const QString& title);   // same as choosing that label yourself
+    Q_INVOKABLE bool dismissSuggestion(const QString& app, const QString& title);  // never suggested again
+    // Asks the model about the waiting pages now and waits for the answer (normally this happens in the background).
+    Q_INVOKABLE void reviewPagesNow();
     Q_INVOKABLE void refreshTracking();
 
     Q_INVOKABLE void setTrackingEnabled(bool enabled);
@@ -178,6 +195,16 @@ private:
     std::unique_ptr<focus::SessionController> controller_;
     focus::ControllerSnapshot snap_;
     QTimer timer_;
+
+    // The local model and the question it is working on. The model is asked on a worker thread; everything that touches the
+    // database stays on this one. Polled from onTick, so no signal has to cross threads.
+    void startReviewPass();
+    void collectReviewPass();
+    void stopReviewPass();  // cancel what is running and wait for it
+    std::unique_ptr<focus::LocalModel> model_;
+    std::future<std::vector<focus::SessionController::ReviewOutcome>> pass_;
+    std::shared_ptr<std::atomic<bool>> cancelPass_ = std::make_shared<std::atomic<bool>>(false);
+    std::string passModel_, passDay_;
     std::chrono::seconds offset_{0};
 
     QDateTime fixedLocal_;  // only set by tests

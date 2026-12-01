@@ -16,6 +16,7 @@
 #include "core/ActivitySource.h"
 #include "storage/ActivityRepository.h"
 #include "storage/CheckInRepository.h"
+#include "core/ScriptedModel.h"
 #include "storage/AiVisitRepository.h"
 #include "storage/SessionRepository.h"
 #include "storage/TitleRepository.h"
@@ -370,13 +371,53 @@ int runSelfTest(QApplication&, const QString& screenshotDir) {
         wait(900);
         shot(window, screenshotDir, "9d-activity-pages");
     }
+
+    // ---- a local model suggests labels (a scripted one here: it answers from a list instead of thinking) ----
+    check(backend.modelStatus() == QLatin1String("No local model"), "with no model installed, none is claimed");
+    backend.reviewPagesNow();
+    check(backend.activityDay().value(QStringLiteral("suggestionCount")).toInt() == 0, "and with none, nothing is suggested");
+
+    auto scripted = std::make_unique<focus::ScriptedModel>("scripted-demo");
+    scripted->when("how to use claude", focus::ActivityCategory::Focus)            // a lecture, not an AI tool
+        .when("funny cats", focus::ActivityCategory::Distraction)                  // agrees with the current label
+        .when("reddit", focus::ActivityCategory::Neutral, 0.6);                    // a fairly sure disagreement
+    backend.setLocalModel(std::move(scripted));
+    check(backend.modelStatus() == QLatin1String("Using scripted-demo"), "the model in use is named");
+    backend.reviewPagesNow();
+    wait(600);
+    check(backend.activityDay().value(QStringLiteral("suggestionCount")).toInt() == 2, "two pages get a suggestion; the one it agreed with and the one it could not tell do not");
+    {
+        QString lecture;
+        double sure = 0;
+        for (const auto& p : backend.titlesFor(QStringLiteral("chrome"))) {
+            const auto m = p.toMap();
+            if (m.value(QStringLiteral("title")).toString() == QLatin1String("How to use Claude - YouTube")) {
+                lecture = m.value(QStringLiteral("suggested")).toString();
+                sure    = m.value(QStringLiteral("suggestedConfidence")).toDouble();
+            }
+        }
+        check(lecture == QLatin1String("focus") && sure > 0.85, "the lecture is suggested as Focus, and the page list says how sure the model was");
+    }
+    if (auto* page = window->findChild<QObject*>(QStringLiteral("activityPage"))) {
+        QMetaObject::invokeMethod(page, "expandPage", Q_ARG(QVariant, 2), Q_ARG(QVariant, QStringLiteral("How to use Claude - YouTube")));
+        wait(900);
+        shot(window, screenshotDir, "9f-activity-suggestion");
+    }
+
     const double aiBefore    = backend.activityDay().value(QStringLiteral("aiMinutes")).toDouble();
     const double focusBefore = backend.activityDay().value(QStringLiteral("focusMinutes")).toDouble();
-    backend.setTitleCategory(QStringLiteral("chrome"), QStringLiteral("How to use Claude - YouTube"), QStringLiteral("focus"));
+    check(!backend.acceptSuggestion(QStringLiteral("chrome"), QStringLiteral("Claude")), "a page with no suggestion cannot be accepted");
+    check(backend.acceptSuggestion(QStringLiteral("chrome"), QStringLiteral("How to use Claude - YouTube")), "accepting the suggestion works");
     wait(900);
     check(backend.activityDay().value(QStringLiteral("aiMinutes")).toDouble() < aiBefore - 11 &&
               backend.activityDay().value(QStringLiteral("focusMinutes")).toDouble() > focusBefore + 11,
-          "correcting one video moves its twelve minutes from AI to Focus in the day's totals");
+          "accepting it moves the video's twelve minutes from AI to Focus in the day's totals");
+    check(backend.activityDay().value(QStringLiteral("suggestionCount")).toInt() == 1, "and one suggestion is left");
+    check(backend.dismissSuggestion(QStringLiteral("chrome"), QStringLiteral("Feed - Reddit")) &&
+              backend.activityDay().value(QStringLiteral("suggestionCount")).toInt() == 0,
+          "ignoring the other clears it");
+    backend.reviewPagesNow();
+    check(backend.activityDay().value(QStringLiteral("suggestionCount")).toInt() == 0, "an ignored page is not suggested again");
     bool corrected = false;
     for (const auto& p : backend.titlesFor(QStringLiteral("chrome"))) {
         const auto m = p.toMap();
