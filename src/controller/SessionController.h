@@ -14,6 +14,8 @@
 #include "core/ActivityTracker.h"
 #include "core/AiAssessment.h"
 #include "core/DoomScroll.h"
+#include "core/LocalModel.h"
+#include "core/Suggestion.h"
 #include "core/TitleTracker.h"
 #include "core/Configuration.h"
 #include "core/DaySummary.h"
@@ -178,6 +180,36 @@ public:
 
     // Stretches of the day that looked like doom-scrolling or tab-hopping (a signal to look at, not a verdict).
     std::vector<DoomScrollRun> doomScroll(const std::string& day);
+
+    // ---- what a local model thinks of your pages -----------------------------------------------------------
+    // The model only ever SUGGESTS a label; nothing changes until the user accepts one. The controller does not own a model
+    // and never calls one, because a model can take seconds and the database must stay on one thread. The caller does:
+    //   1. pagesToReview()    (here, reads the database)  -> pages worth asking about
+    //   2. model.label(...)   (anywhere, e.g. a worker thread)
+    //   3. storeVerdicts()    (here, writes the database)
+    struct ReviewOutcome {
+        PageFacts page;
+        std::optional<LabelVerdict> verdict;  // nullopt = the model could not tell
+    };
+
+    // Pages seen on `day` that earned a place, have had at least two minutes, have no label chosen by the user, and that this
+    // model has not looked at yet, most time first, at most `max`. (A model that is installed later is asked again about the
+    // pages its predecessor was unsure about, but never about ones the user has answered.)
+    std::vector<PageFacts> pagesToReview(const std::string& day, const std::string& modelName, int max);
+    // What the user has said about themselves, for the model's question.
+    ModelContext modelContext() const { return ModelContext{profile_.role, profile_.purpose}; }
+    // Remembers what the model said. A verdict becomes a pending suggestion only if the model is sure enough and disagrees with
+    // the current label; otherwise it is remembered as "agreed" or "unsure" so the page is not asked about again. An answer the
+    // user has already given, or a page they have since labelled themselves, is never overwritten.
+    void storeVerdicts(const std::string& day, const std::string& modelName, const std::vector<ReviewOutcome>& outcomes);
+
+    std::vector<TitleSuggestion> suggestionsFor(const std::string& day);  // waiting for an answer, most sure first
+    std::optional<TitleSuggestion> suggestionFor(const std::string& app, const std::string& title);  // only if still pending
+    // Takes the suggestion: exactly the same as the user choosing that label for the page themselves (it becomes a rule, and the
+    // page's time moves in the day's totals). False if there is no pending suggestion for that page.
+    bool acceptSuggestion(const std::string& app, const std::string& title, const std::string& day);
+    // "No thanks": never suggested again. False if there is no pending suggestion for that page.
+    bool dismissSuggestion(const std::string& app, const std::string& title);
 
     ControllerSnapshot snapshot(Clock::time_point now) const;
     StatsReport stats(int days);

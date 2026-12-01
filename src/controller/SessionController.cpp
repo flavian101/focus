@@ -3,6 +3,7 @@
 #include "core/Calendar.h"
 
 #include <algorithm>
+#include <map>
 #include <set>
 #include <functional>
 
@@ -15,6 +16,7 @@
 #include "storage/AiVisitRepository.h"
 #include "storage/TaskRepository.h"
 #include "storage/TitleRepository.h"
+#include "storage/TitleSuggestionRepository.h"
 #include "storage/WellnessRepository.h"
 
 namespace focus {
@@ -383,7 +385,10 @@ void SessionController::saveTitles(const std::vector<TitleSlice>& slices) {
 }
 
 void SessionController::purgeOldTitles(const std::string& today) {
-    if (const auto cutoff = daysBefore(today, titleSettings_.retentionDays)) TitleRepository(db_).purgeBefore(*cutoff);
+    if (const auto cutoff = daysBefore(today, titleSettings_.retentionDays)) {
+        TitleRepository(db_).purgeBefore(*cutoff);
+        TitleSuggestionRepository(db_).purgeBefore(*cutoff);  // suggestions hold titles too: same retention
+    }
 }
 
 void SessionController::stopTitles() {
@@ -435,6 +440,7 @@ void SessionController::clearActivity(const std::string& day) {
     titles_.discardDay(day);  // titles are the most revealing thing stored: deleting a day deletes them too
     ActivityRepository(db_).clearDay(day);
     TitleRepository(db_).clearDay(day);
+    TitleSuggestionRepository(db_).clearDay(day);
 }
 
 // ---------------------------------------------------------------------------- window titles
@@ -456,6 +462,7 @@ void SessionController::setTitleSettings(int retentionDays, const std::vector<st
     for (const auto& app : next.excludedApps) {
         if (std::find(titleSettings_.excludedApps.begin(), titleSettings_.excludedApps.end(), app) != titleSettings_.excludedApps.end()) continue;
         TitleRepository(db_).clearApp(app);
+        TitleSuggestionRepository(db_).clearApp(app);
         titles_.discardApp(app);
     }
 
@@ -509,12 +516,123 @@ bool SessionController::setTitleCategory(const std::string& appName, const std::
     }
     titles_.recategorize(day, app, title, category);  // pages still being measured follow the new label
 
+    // A pending suggestion for this page is settled by the user's own choice: taken if it is the same label, passed over if not.
+    TitleSuggestionRepository suggestions(db_);
+    if (const auto pending = suggestions.find(app, title); pending && pending->status == SuggestionStatus::Pending) {
+        suggestions.setStatus(app, title, pending->category == category ? SuggestionStatus::Accepted : SuggestionStatus::Dismissed);
+    }
+
     titleRules_.erase(std::remove_if(titleRules_.begin(), titleRules_.end(),
                                      [&](const TitleRule& r) { return r.app == app && r.title == title; }),
                       titleRules_.end());
     titleRules_.push_back(TitleRule{app, title, category});
     classifier_.setTitleRules(titleRules_);
     return true;
+}
+
+std::vector<PageFacts> SessionController::pagesToReview(const std::string& day, const std::string& modelName, int max) {
+    std::vector<PageFacts> out;
+    if (max <= 0) return out;
+
+    // One entry per page: a page that was relabelled partway through has rows under two labels.
+    struct Total {
+        int seconds = 0, active = 0, scroll = 0, visits = 0;
+        int bestSeconds = 0;
+        ActivityCategory current = ActivityCategory::Neutral;
+    };
+    std::map<std::pair<std::string, std::string>, Total> pages;
+    for (const auto& row : TitleRepository(db_).forDay(day)) {
+        Total& t = pages[{row.app, row.title}];
+        t.seconds += row.seconds;
+        t.active += row.activeSeconds;
+        t.scroll += row.scrollEvents;
+        t.visits += row.visits;
+        if (row.seconds > t.bestSeconds) {  // the label it spent most of its time under is the one it has now
+            t.bestSeconds = row.seconds;
+            t.current     = row.category;
+        }
+    }
+
+    TitleSuggestionRepository suggestions(db_);
+    for (const auto& [key, t] : pages) {
+        const auto& [app, title] = key;
+        if (t.seconds < kMinReviewSeconds || titlesExcluded(app)) continue;
+        const bool ruled = std::any_of(titleRules_.begin(), titleRules_.end(), [&](const TitleRule& r) { return r.app == app && r.title == title; });
+        if (ruled) continue;  // the user already decided
+        if (const auto known = suggestions.find(app, title)) {
+            const bool answered = known->status == SuggestionStatus::Pending || known->status == SuggestionStatus::Dismissed ||
+                                  known->status == SuggestionStatus::Accepted;
+            if (answered || known->model == modelName) continue;  // only "agreed" or "unsure" from ANOTHER model is worth asking again
+        }
+        PageFacts page;
+        page.app              = app;
+        page.title            = title;
+        page.current          = t.current;
+        page.minutes          = t.seconds / 60.0;
+        page.activeShare      = t.seconds > 0 ? static_cast<double>(t.active) / t.seconds : 0.0;
+        page.scrollsPerMinute = page.minutes > 0 ? t.scroll / page.minutes : 0.0;
+        page.visits           = t.visits;
+        out.push_back(std::move(page));
+    }
+    std::stable_sort(out.begin(), out.end(), [](const PageFacts& a, const PageFacts& b) { return a.minutes > b.minutes; });
+    if (static_cast<int>(out.size()) > max) out.resize(static_cast<std::size_t>(max));
+    return out;
+}
+
+void SessionController::storeVerdicts(const std::string& day, const std::string& modelName, const std::vector<ReviewOutcome>& outcomes) {
+    TitleSuggestionRepository suggestions(db_);
+    for (const auto& o : outcomes) {
+        const PageFacts& page = o.page;
+        if (page.app.empty() || page.title.empty() || titlesExcluded(page.app)) continue;
+        const bool ruled = std::any_of(titleRules_.begin(), titleRules_.end(),
+                                       [&](const TitleRule& r) { return r.app == page.app && r.title == page.title; });
+        if (ruled) continue;  // the user labelled it while the model was thinking
+        if (const auto known = suggestions.find(page.app, page.title)) {
+            if (known->status == SuggestionStatus::Pending || known->status == SuggestionStatus::Dismissed ||
+                known->status == SuggestionStatus::Accepted) {
+                continue;  // never overwrite something the user answered or has not answered yet
+            }
+        }
+
+        TitleSuggestion s;
+        s.app       = page.app;
+        s.title     = page.title;
+        s.day       = day;
+        s.model     = modelName;
+        s.createdAt = unixNow();
+        const auto& v = o.verdict;
+        if (!v || v->category == ActivityCategory::Away || v->confidence < kMinSuggestConfidence) {
+            s.status = SuggestionStatus::Unsure;  // could not tell, or not sure enough to bother anyone
+        } else if (v->category == page.current) {
+            s.status     = SuggestionStatus::Agreed;
+            s.confidence = v->confidence;
+        } else {
+            s.status     = SuggestionStatus::Pending;
+            s.category   = v->category;
+            s.confidence = v->confidence;
+        }
+        suggestions.put(s);
+    }
+}
+
+std::vector<TitleSuggestion> SessionController::suggestionsFor(const std::string& day) { return TitleSuggestionRepository(db_).pendingForDay(day); }
+
+std::optional<TitleSuggestion> SessionController::suggestionFor(const std::string& appName, const std::string& title) {
+    const auto found = TitleSuggestionRepository(db_).find(normalizedProcessName(appName), title);
+    if (found && found->status == SuggestionStatus::Pending) return found;
+    return std::nullopt;
+}
+
+bool SessionController::acceptSuggestion(const std::string& appName, const std::string& title, const std::string& day) {
+    const auto pending = suggestionFor(appName, title);
+    if (!pending) return false;
+    // Exactly what the user choosing that label themselves does, so the totals, the rule and the status all follow.
+    return setTitleCategory(pending->app, pending->title, pending->category, day);
+}
+
+bool SessionController::dismissSuggestion(const std::string& appName, const std::string& title) {
+    const auto pending = suggestionFor(appName, title);
+    return pending && TitleSuggestionRepository(db_).setStatus(pending->app, pending->title, SuggestionStatus::Dismissed);
 }
 
 void SessionController::clearTitleCategory(const std::string& appName, const std::string& title) {

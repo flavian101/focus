@@ -42,6 +42,13 @@ constexpr bool hasSuggestedLabel(SuggestionStatus s) {
     return s == SuggestionStatus::Pending || s == SuggestionStatus::Dismissed || s == SuggestionStatus::Accepted;
 }
 
+// A page is only worth asking the model about once it has had this much of the user's time: a minute is enough to be kept as a
+// page at all, but two is enough to be worth a suggestion, and it keeps the model's work (and the user's attention) for the pages
+// that matter.
+inline constexpr int kMinReviewSeconds = 120;
+// A verdict less sure than this is remembered as "unsure" and never shown. "medium" (0.6) is enough, "low" (0.3) is not.
+inline constexpr double kMinSuggestConfidence = 0.6;
+
 // The model's verdict on one page, and what the user did about it. One per (app, normalised title).
 struct TitleSuggestion {
     std::string app;

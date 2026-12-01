@@ -5,7 +5,10 @@
 #include "controller/SessionController.h"
 #include "storage/ActivityRepository.h"
 #include "storage/AiVisitRepository.h"
+#include "core/LabelPrompt.h"
+#include "core/ScriptedModel.h"
 #include "storage/TitleRepository.h"
+#include "storage/TitleSuggestionRepository.h"
 #include "storage/CheckInRepository.h"
 #include "storage/Migrations.h"
 #include "storage/SessionRepository.h"
@@ -1299,4 +1302,328 @@ TEST_CASE("doom: bouncing between pages is found even without scroll counts, and
     CHECK(runs[0].kind == DoomScrollKind::TabHopping);
     rig.controller.flushActivity();
     CHECK(TitleRepository(rig.db).forDay("2026-11-23").empty());          // found from counts alone: no title was kept
+}
+
+// ---------------------------------------------------------------------------------- what a local model thinks of your pages
+
+namespace {
+// Everything the app does around a model, minus the thread: collect what to ask, ask, store what it said.
+int review(Rig& rig, ScriptedModel& model, int max = 10) {
+    const auto pages = rig.controller.pagesToReview("2026-11-23", model.name(), max);
+    std::vector<SessionController::ReviewOutcome> outcomes;
+    for (const auto& page : pages) outcomes.push_back({page, model.label(page, rig.controller.modelContext())});
+    rig.controller.storeVerdicts("2026-11-23", model.name(), outcomes);
+    return static_cast<int>(pages.size());
+}
+
+// A day with a few pages that each earned a place, at the highest level.
+void pagesDay(Rig& rig, std::chrono::seconds& clock) {
+    useMode(rig, TrackingMode::Detailed);
+    watchPage(rig, clock, "chrome.exe", "How to use Claude - YouTube - Google Chrome", 300);   // guessed to be AI
+    watchPage(rig, clock, "chrome.exe", "Medium page - Google Chrome", 180);
+    watchPage(rig, clock, "chrome.exe", "Short page - Google Chrome", 90);                    // earned a place, not a review
+    rig.controller.flushActivity();
+}
+}  // namespace
+
+TEST_CASE("model review: pages are offered most time first, and only those worth asking about") {
+    Rig rig;
+    std::chrono::seconds clock{0};
+    pagesDay(rig, clock);
+    auto pages = rig.controller.pagesToReview("2026-11-23", "m1", 10);
+    REQUIRE(pages.size() == 2);                         // the 90 second page is kept as a page but is not worth a question
+    CHECK(pages[0].title == "How to use Claude - YouTube");
+    CHECK(pages[1].title == "Medium page");
+    CHECK(pages[0].app == "chrome");
+    CHECK(pages[0].current == ActivityCategory::AiAssistant);   // what the built-in guess made of it
+    CHECK(pages[0].minutes >= 4.8);
+    CHECK(pages[0].minutes <= 5.1);
+    CHECK(pages[0].activeShare > 0.5);                  // numbers about how it was used, not what was on it
+    CHECK(pages[0].visits == 1);
+}
+
+TEST_CASE("model review: at most as many as asked for, and none when asked for none") {
+    Rig rig;
+    std::chrono::seconds clock{0};
+    pagesDay(rig, clock);
+    CHECK(rig.controller.pagesToReview("2026-11-23", "m1", 1).size() == 1);
+    CHECK(rig.controller.pagesToReview("2026-11-23", "m1", 1)[0].title == "How to use Claude - YouTube");   // the biggest
+    CHECK(rig.controller.pagesToReview("2026-11-23", "m1", 0).empty());
+    CHECK(rig.controller.pagesToReview("2026-11-23", "m1", -4).empty());
+}
+
+TEST_CASE("model review: nothing to review below the highest level, because no pages are kept") {
+    Rig rig;
+    useMode(rig, TrackingMode::Work);
+    std::chrono::seconds clock{0};
+    watchPage(rig, clock, "chrome.exe", "Long read - Google Chrome", 600);
+    rig.controller.flushActivity();
+    CHECK(rig.controller.pagesToReview("2026-11-23", "m1", 10).empty());
+}
+
+TEST_CASE("model review: a page the user already labelled, or an app they excluded, is not asked about") {
+    Rig rig;
+    std::chrono::seconds clock{0};
+    pagesDay(rig, clock);
+    rig.controller.setTitleCategory("chrome", "Medium page", ActivityCategory::Focus, "2026-11-23");
+    auto pages = rig.controller.pagesToReview("2026-11-23", "m1", 10);
+    REQUIRE(pages.size() == 1);
+    CHECK(pages[0].title == "How to use Claude - YouTube");
+
+    rig.controller.setTitleSettings(30, {"chrome"});    // and an excluded app's pages are gone altogether
+    CHECK(rig.controller.pagesToReview("2026-11-23", "m1", 10).empty());
+}
+
+TEST_CASE("model review: even a stale row of an excluded app is never offered to a model") {
+    Rig rig;
+    rig.controller.setTitleSettings(30, {"notepad"});            // excluded first, so nothing of it is recorded...
+    TitleSlice stale;                                             // ...but suppose a row for it is there anyway
+    stale.day = "2026-11-23"; stale.app = "notepad"; stale.title = "secret plans.txt"; stale.category = ActivityCategory::Neutral;
+    stale.seconds = 600; stale.visits = 1;
+    TitleRepository(rig.db).addTitles({stale});
+    CHECK(rig.controller.pagesToReview("2026-11-23", "m1", 10).empty());
+
+    TitleSlice allowed = stale;
+    allowed.app = "wordpad"; allowed.title = "notes.txt";
+    TitleRepository(rig.db).addTitles({allowed});
+    auto pages = rig.controller.pagesToReview("2026-11-23", "m1", 10);
+    REQUIRE(pages.size() == 1);                                   // a row for an app that is not excluded is offered, so the test is real
+    CHECK(pages[0].app == "wordpad");
+}
+
+TEST_CASE("model review: the model is told who the person is, from their own description") {
+    Rig rig;
+    std::chrono::seconds clock{0};
+    UserProfile profile;
+    profile.role = "software engineering intern";
+    profile.purpose = "Mostly coding. The browser is for docs.";
+    rig.controller.setProfile(profile);
+    pagesDay(rig, clock);
+    ScriptedModel model;
+    review(rig, model);
+    CHECK(model.lastContext().role == "software engineering intern");
+    CHECK(model.lastContext().purpose == "Mostly coding. The browser is for docs.");
+}
+
+TEST_CASE("model review: a confident disagreement becomes a suggestion, and nothing changes yet") {
+    Rig rig;
+    std::chrono::seconds clock{0};
+    pagesDay(rig, clock);
+    const auto before = rig.controller.daySummary("2026-11-23");
+    ScriptedModel model;
+    model.when("claude - youtube", ActivityCategory::Focus);          // a lecture, not an AI tool
+    review(rig, model);
+
+    auto pending = rig.controller.suggestionsFor("2026-11-23");
+    REQUIRE(pending.size() == 1);
+    CHECK(pending[0].title == "How to use Claude - YouTube");
+    CHECK(pending[0].category == ActivityCategory::Focus);
+    CHECK(pending[0].confidence == doctest::Approx(0.9));
+    CHECK(pending[0].model == "scripted");
+    CHECK(rig.controller.suggestionFor("chrome", "How to use Claude - YouTube").has_value());
+
+    // the suggestion has changed nothing: no rule, and the day's totals are exactly as they were
+    CHECK(rig.controller.titleRules().empty());
+    const auto after = rig.controller.daySummary("2026-11-23");
+    for (std::size_t c = 0; c < kActivityCategoryCount; ++c) CHECK(after.secondsByCategory[c] == before.secondsByCategory[c]);
+}
+
+TEST_CASE("model review: agreement, doubt and silence are remembered, but not shown") {
+    Rig rig;
+    std::chrono::seconds clock{0};
+    pagesDay(rig, clock);
+    ScriptedModel model;
+    model.when("claude - youtube", ActivityCategory::AiAssistant);    // agrees with the current label
+    // "Medium page": the model says nothing at all
+    review(rig, model);
+
+    CHECK(rig.controller.suggestionsFor("2026-11-23").empty());
+    TitleSuggestionRepository repo(rig.db);
+    CHECK(repo.find("chrome", "How to use Claude - YouTube")->status == SuggestionStatus::Agreed);
+    CHECK(repo.find("chrome", "Medium page")->status == SuggestionStatus::Unsure);
+}
+
+TEST_CASE("model review: 'medium' is sure enough, 'low' is not, and 'away' is not a page label") {
+    Rig rig;
+    std::chrono::seconds clock{0};
+    pagesDay(rig, clock);
+    TitleSuggestionRepository repo(rig.db);
+
+    ScriptedModel medium;
+    medium.when("claude - youtube", ActivityCategory::Focus, kConfidenceMedium).when("medium page", ActivityCategory::Distraction, kConfidenceLow);
+    review(rig, medium);
+    CHECK(repo.find("chrome", "How to use Claude - YouTube")->status == SuggestionStatus::Pending);   // 0.6 is enough
+    CHECK(repo.find("chrome", "Medium page")->status == SuggestionStatus::Unsure);                      // 0.3 is not
+
+    Rig other;
+    std::chrono::seconds clock2{0};
+    pagesDay(other, clock2);
+    ScriptedModel away;
+    away.when("medium page", ActivityCategory::Away);
+    review(other, away);
+    CHECK(TitleSuggestionRepository(other.db).find("chrome", "Medium page")->status == SuggestionStatus::Unsure);
+}
+
+TEST_CASE("model review: a page is not asked about twice by the same model") {
+    Rig rig;
+    std::chrono::seconds clock{0};
+    pagesDay(rig, clock);
+    ScriptedModel model;
+    model.when("claude - youtube", ActivityCategory::Focus);
+    CHECK(review(rig, model) == 2);
+    const int asked = model.calls();
+    CHECK(review(rig, model) == 0);                     // pending, and unsure: both remembered
+    CHECK(model.calls() == asked);
+}
+
+TEST_CASE("model review: a different model is asked again where the first was unsure, but not about pending or answered pages") {
+    Rig rig;
+    std::chrono::seconds clock{0};
+    pagesDay(rig, clock);
+    ScriptedModel first("model-1");
+    first.when("claude - youtube", ActivityCategory::Focus);          // a suggestion; "Medium page" stays unsure
+    review(rig, first);
+
+    ScriptedModel second("model-2");
+    second.when("medium page", ActivityCategory::Distraction);
+    CHECK(review(rig, second) == 1);                    // only the page the first one could not tell
+    CHECK(second.seen()[0].title == "Medium page");
+    CHECK(TitleSuggestionRepository(rig.db).find("chrome", "Medium page")->status == SuggestionStatus::Pending);
+    CHECK(TitleSuggestionRepository(rig.db).find("chrome", "Medium page")->model == "model-2");
+}
+
+TEST_CASE("model review: dismissing is final, whatever model comes next") {
+    Rig rig;
+    std::chrono::seconds clock{0};
+    pagesDay(rig, clock);
+    ScriptedModel first("model-1");
+    first.when("claude - youtube", ActivityCategory::Focus);
+    review(rig, first);
+
+    CHECK(rig.controller.dismissSuggestion("chrome", "How to use Claude - YouTube"));
+    CHECK(rig.controller.suggestionsFor("2026-11-23").empty());
+    CHECK_FALSE(rig.controller.dismissSuggestion("chrome", "How to use Claude - YouTube"));   // already answered
+
+    ScriptedModel second("model-2");
+    second.when("claude - youtube", ActivityCategory::Distraction);
+    review(rig, second);
+    CHECK(TitleSuggestionRepository(rig.db).find("chrome", "How to use Claude - YouTube")->status == SuggestionStatus::Dismissed);
+    CHECK(rig.controller.suggestionsFor("2026-11-23").empty());
+    CHECK(rig.controller.titleRules().empty());          // and dismissing made no rule
+}
+
+TEST_CASE("model review: accepting is exactly what choosing that label yourself does") {
+    Rig rig;
+    std::chrono::seconds clock{0};
+    pagesDay(rig, clock);
+    ScriptedModel model;
+    model.when("claude - youtube", ActivityCategory::Focus);
+    review(rig, model);
+    const auto before = rig.controller.daySummary("2026-11-23");
+    REQUIRE(secondsIn(before, ActivityCategory::AiAssistant) >= 290);
+
+    CHECK(rig.controller.acceptSuggestion("chrome", "How to use Claude - YouTube", "2026-11-23"));
+
+    const auto after = rig.controller.daySummary("2026-11-23");
+    CHECK(secondsIn(after, ActivityCategory::Focus) >= 290);              // its time moved in the day's totals...
+    CHECK(secondsIn(after, ActivityCategory::AiAssistant) <= 10);
+    REQUIRE(rig.controller.titleRules().size() == 1);                    // ...it is a rule from now on...
+    CHECK(rig.controller.titleRules()[0].category == ActivityCategory::Focus);
+    CHECK(TitleSuggestionRepository(rig.db).find("chrome", "How to use Claude - YouTube")->status == SuggestionStatus::Accepted);
+    CHECK(rig.controller.suggestionsFor("2026-11-23").empty());          // ...and it is no longer waiting
+    CHECK_FALSE(rig.controller.acceptSuggestion("chrome", "How to use Claude - YouTube", "2026-11-23"));   // once only
+    CHECK_FALSE(rig.controller.acceptSuggestion("chrome", "No such page", "2026-11-23"));
+}
+
+TEST_CASE("model review: choosing a label yourself settles a waiting suggestion") {
+    for (auto [mine, expected] : {std::pair{ActivityCategory::Focus, SuggestionStatus::Accepted},
+                                  std::pair{ActivityCategory::Distraction, SuggestionStatus::Dismissed}}) {
+        Rig rig;
+        std::chrono::seconds clock{0};
+        pagesDay(rig, clock);
+        ScriptedModel model;
+        model.when("claude - youtube", ActivityCategory::Focus);
+        review(rig, model);
+        rig.controller.setTitleCategory("chrome", "How to use Claude - YouTube", mine, "2026-11-23");
+        CHECK(TitleSuggestionRepository(rig.db).find("chrome", "How to use Claude - YouTube")->status == expected);
+        CHECK(rig.controller.suggestionsFor("2026-11-23").empty());
+    }
+}
+
+TEST_CASE("model review: a page the user labelled while the model was thinking gets no suggestion") {
+    Rig rig;
+    std::chrono::seconds clock{0};
+    pagesDay(rig, clock);
+    ScriptedModel model;
+    model.when("claude - youtube", ActivityCategory::Focus);
+    const auto pages = rig.controller.pagesToReview("2026-11-23", model.name(), 10);
+    std::vector<SessionController::ReviewOutcome> outcomes;
+    for (const auto& p : pages) outcomes.push_back({p, model.label(p, {})});
+
+    rig.controller.setTitleCategory("chrome", "How to use Claude - YouTube", ActivityCategory::Neutral, "2026-11-23");   // meanwhile
+    rig.controller.storeVerdicts("2026-11-23", model.name(), outcomes);
+    CHECK(rig.controller.suggestionsFor("2026-11-23").empty());
+}
+
+TEST_CASE("model review: a late verdict never overwrites an answer, or a suggestion still waiting") {
+    Rig rig;
+    std::chrono::seconds clock{0};
+    pagesDay(rig, clock);
+    ScriptedModel model;
+    model.when("claude - youtube", ActivityCategory::Focus);
+    review(rig, model);
+    PageFacts p;
+    p.app = "chrome"; p.title = "How to use Claude - YouTube"; p.current = ActivityCategory::AiAssistant;
+    rig.controller.storeVerdicts("2026-11-23", "other-model", {{p, LabelVerdict{ActivityCategory::Distraction, 0.9}}});
+    auto waiting = rig.controller.suggestionFor("chrome", "How to use Claude - YouTube");
+    REQUIRE(waiting.has_value());
+    CHECK(waiting->category == ActivityCategory::Focus);                  // still the first suggestion
+    CHECK(waiting->model == "scripted");
+
+    rig.controller.dismissSuggestion("chrome", "How to use Claude - YouTube");
+    rig.controller.storeVerdicts("2026-11-23", "other-model", {{p, LabelVerdict{ActivityCategory::Distraction, 0.9}}});
+    CHECK(TitleSuggestionRepository(rig.db).find("chrome", "How to use Claude - YouTube")->status == SuggestionStatus::Dismissed);
+}
+
+TEST_CASE("model review: a suggestion is gone when its day is deleted, its app excluded, or the retention period passes") {
+    {
+        Rig rig;
+        std::chrono::seconds clock{0};
+        pagesDay(rig, clock);
+        ScriptedModel model;
+        model.when("claude - youtube", ActivityCategory::Focus);
+        review(rig, model);
+        REQUIRE_FALSE(rig.controller.suggestionsFor("2026-11-23").empty());
+        rig.controller.clearActivity("2026-11-23");
+        CHECK_FALSE(TitleSuggestionRepository(rig.db).find("chrome", "How to use Claude - YouTube").has_value());
+    }
+    {
+        Rig rig;
+        std::chrono::seconds clock{0};
+        pagesDay(rig, clock);
+        ScriptedModel model;
+        model.when("claude - youtube", ActivityCategory::Focus);
+        review(rig, model);
+        rig.controller.setTitleSettings(30, {"chrome"});
+        CHECK_FALSE(TitleSuggestionRepository(rig.db).find("chrome", "How to use Claude - YouTube").has_value());
+    }
+    {
+        Rig rig;
+        TitleSuggestion old;
+        old.app = "chrome"; old.title = "ancient"; old.day = "2026-09-01"; old.model = "m"; old.status = SuggestionStatus::Agreed; old.createdAt = 1;
+        TitleSuggestionRepository(rig.db).put(old);
+        std::chrono::seconds clock{0};
+        trackFor(rig, 9 * 60, 2, clock);                // the first save of the day applies the retention period
+        CHECK_FALSE(TitleSuggestionRepository(rig.db).find("chrome", "ancient").has_value());
+    }
+}
+
+TEST_CASE("model review: with no model nothing is asked and nothing is suggested") {
+    Rig rig;
+    std::chrono::seconds clock{0};
+    pagesDay(rig, clock);
+    NullModel none;
+    CHECK_FALSE(none.ready());
+    CHECK(rig.controller.suggestionsFor("2026-11-23").empty());          // pages exist, but nobody has looked at them
+    CHECK_FALSE(rig.controller.pagesToReview("2026-11-23", none.name(), 10).empty());   // they are waiting for a model, not lost
 }
