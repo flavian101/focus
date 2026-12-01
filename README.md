@@ -90,6 +90,18 @@ If your network blocks sqlite.org, install SQLite another way (e.g. vcpkg) and c
   Focus"), which wins over the guess: its time moves in the page list and in the day's totals, and
   the next time you open that page it is labelled that way. That is how a video with "Claude" in its
   title stops counting as an AI tool.
+- **Suggestions from a local model.** The app is built to work with a language model that runs on
+  your own computer (a real one is not included yet; until one is installed nothing is asked and
+  nothing is suggested). Every couple of minutes, never during a focus session, it is asked about a
+  few pages that had at least two minutes of your time and that you have not labelled. It sees the
+  page's title, a few numbers (minutes, how much of the time you were typing or clicking, scrolls,
+  visits) and what you wrote about yourself in Settings, never what was on the page, and nothing
+  leaves the machine. It can only **suggest**: a page where it is at least fairly sure and
+  disagrees with the current label shows "Suggested: Focus" with Accept and Ignore. Accept is
+  exactly choosing that label yourself; Ignore is final. A page it agrees with, or could not tell
+  about, is remembered and not asked about again until a different model is installed. Suggestions
+  contain page titles, so they are deleted with the day, the retention period and an excluded app,
+  like the titles themselves.
 - **Insights**: animated summary cards and a weekly chart, with recent sessions and AI use. The AI
   cards show how long you work on your own before asking (and how often that was long enough), how
   often AI helped, and a one-line read of the week: solo sessions that used AI, back-to-back
