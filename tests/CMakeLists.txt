@@ -16,6 +16,7 @@ add_executable(focus_tests
   test_calendar.cpp
   test_ai_assessment.cpp
   test_local_model.cpp
+  test_lazy_resource.cpp
   test_ai_storage.cpp
   test_app_rules.cpp
   test_timer.cpp

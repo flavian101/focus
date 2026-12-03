@@ -45,7 +45,11 @@ public:
     // Identifies the model and its version. A verdict is remembered together with this, so installing a different model
     // makes the app ask again where the old one was unsure.
     virtual std::string name() const = 0;
-    virtual bool ready() const = 0;  // loaded and able to answer
+    // Able to answer. A model that loads on demand is ready before it is loaded: ready() must be cheap and must never load, because
+    // the UI thread asks it. It turns false when the model turns out to be unusable (the file is gone, loading failed).
+    virtual bool ready() const = 0;
+    // Why the model is not usable, in a sentence for the settings page; empty when there is no problem. Cheap, thread-safe.
+    virtual std::string problem() const { return {}; }
     virtual std::optional<LabelVerdict> label(const PageFacts& page, const ModelContext& context) = 0;
 };
 
