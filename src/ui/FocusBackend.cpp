@@ -1,11 +1,13 @@
 #include "FocusBackend.h"
 
 #include <QDate>
+#include <QFileDialog>
 #include <QDateTime>
 #include <QLocale>
 #include <QSettings>
 #include <algorithm>
 
+#include "llm/ModelFactory.h"
 #include "storage/Migrations.h"
 
 namespace {
@@ -394,8 +396,48 @@ void FocusBackend::setProfile(const QString& role, const QString& purpose) {
 FocusBackend::~FocusBackend() { stopReviewPass(); }
 
 QString FocusBackend::modelStatus() const {
-    if (!model_ || !model_->ready()) return QStringLiteral("No local model");
-    return QStringLiteral("Using ") + QString::fromStdString(model_->name());
+    if (model_ && model_->ready()) return QStringLiteral("Using ") + QString::fromStdString(model_->name());
+    if (model_) {
+        const QString why = QString::fromStdString(model_->problem());  // e.g. the file would not load
+        if (!why.isEmpty()) return why;
+    }
+    if (!modelNote_.isEmpty()) return modelNote_;
+    return QStringLiteral("No local model");
+}
+
+QVariantMap FocusBackend::modelSettings() const {
+    const auto& s = controller_->modelSettings();
+    QVariantMap m;
+    m[QStringLiteral("path")]        = QString::fromStdString(s.path);
+    m[QStringLiteral("keepLoaded")]  = s.keepLoaded;
+    m[QStringLiteral("idleMinutes")] = s.idleMinutes;
+    m[QStringLiteral("gpuLayers")]   = s.gpuLayers;
+    m[QStringLiteral("llamaBuiltIn")] = focus::llamaAvailable();
+    return m;
+}
+
+void FocusBackend::applyModelSettings() {
+    auto choice = focus::makeLocalModel(controller_->modelSettings());
+    setLocalModel(std::move(choice.model));  // waits for a question still running on the old model
+    modelNote_ = QString::fromStdString(choice.note);
+    emit activityChanged();
+}
+
+void FocusBackend::setModelSettings(const QString& path, bool keepLoaded, int idleMinutes, int gpuLayers) {
+    focus::ModelSettings next;
+    next.path        = path.toStdString();
+    next.keepLoaded  = keepLoaded;
+    next.idleMinutes = idleMinutes;
+    next.gpuLayers   = gpuLayers;
+    next             = focus::sanitized(std::move(next));
+    if (next == controller_->modelSettings()) return;  // unchanged: leave a loaded model alone
+    controller_->setModelSettings(next);
+    applyModelSettings();
+}
+
+QString FocusBackend::chooseModelFile() {
+    return QFileDialog::getOpenFileName(nullptr, QStringLiteral("Choose a model file"), QString(),
+                                        QStringLiteral("GGUF models (*.gguf);;All files (*)"));
 }
 
 void FocusBackend::stopReviewPass() {

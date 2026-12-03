@@ -48,6 +48,7 @@ int main(int argc, char* argv[]) {
 
     try {
         FocusBackend backend(dbPath, std::move(source));
+        backend.applyModelSettings();  // the model file chosen in Settings, if any; read from disk only when first asked
         QQmlApplicationEngine engine;
         auto* window = qobject_cast<QQuickWindow*>(loadMainWindow(engine, backend));
         if (!window) return 2;

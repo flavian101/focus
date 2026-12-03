@@ -15,6 +15,9 @@ Sheet {
     property string otherMode: "private"
     property string error: ""
     property int titleDays: 30  // how long saved window titles are kept
+    property bool keepLoaded: false  // local model: stay in memory, or load when needed
+    property int idleMinutes: 5      // ...and free it after this long unused
+    property int gpuLayers: 0        // 0 = CPU and RAM, 999 = as much as fits on the GPU (VRAM)
 
     function clock(minute) {
         var h = Math.floor(minute / 60), m = minute % 60
@@ -31,6 +34,11 @@ Sheet {
         titleAppsField.text = p.titleExcludedApps || ""
         roleField.text = backend.profile.role || ""
         purposeField.text = backend.profile.purpose || ""
+        var ms = backend.modelSettings
+        modelPathField.text = ms.path || ""
+        keepLoaded = ms.keepLoaded === true
+        idleMinutes = ms.idleMinutes !== undefined ? ms.idleMinutes : 5
+        gpuLayers = ms.gpuLayers !== undefined ? ms.gpuLayers : 0
         error = ""
     }
     onOpenChanged: if (open) load()
@@ -171,6 +179,79 @@ Sheet {
             text: "Local model: " + backend.modelStatus + ". A model that runs on this computer can suggest a label for a page you spend time on. It only suggests: nothing changes until you accept, nothing is sent anywhere, and it waits until a focus session is over."
         }
 
+        Row {
+            width: parent.width; spacing: 8
+            Field { id: modelPathField; width: parent.width - browseButton.width - 8
+                    placeholderText: "Path to a .gguf model file (none by default)" }
+            PillButton { id: browseButton; implicitHeight: 44; text: "Browse"
+                         onClicked: { var f = backend.chooseModelFile(); if (f !== "") modelPathField.text = f } }
+        }
+        Row {
+            spacing: 8
+            Txt { anchors.verticalCenter: parent.verticalCenter; width: 130; text: "Model in memory"; dim: true; size: 13 }
+            Repeater {
+                model: [{ keep: false, label: "Load when needed" }, { keep: true, label: "Keep loaded" }]
+                delegate: Rectangle {
+                    id: keepModelChip
+                    required property var modelData
+                    readonly property bool selected: root.keepLoaded === modelData.keep
+                    height: 32; width: keepModelLabel.implicitWidth + 28; radius: 16
+                    color: selected ? Qt.alpha(Theme.accent, 0.2) : "transparent"
+                    border.width: 1; border.color: selected ? Theme.accent : Theme.border
+                    Behavior on color { ColorAnimation { duration: Theme.fast } }
+                    Behavior on border.color { ColorAnimation { duration: Theme.fast } }
+                    Txt { id: keepModelLabel; anchors.centerIn: parent; text: keepModelChip.modelData.label; size: 13; strong: true
+                          color: keepModelChip.selected ? Theme.accent : Theme.textDim }
+                    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.keepLoaded = keepModelChip.modelData.keep }
+                }
+            }
+        }
+        Row {
+            visible: !root.keepLoaded
+            spacing: 8
+            Txt { anchors.verticalCenter: parent.verticalCenter; width: 130; text: "Free it after"; dim: true; size: 13 }
+            Repeater {
+                model: [{ minutes: 2, label: "2 min" }, { minutes: 5, label: "5 min" }, { minutes: 15, label: "15 min" }, { minutes: 60, label: "1 hour" }]
+                delegate: Rectangle {
+                    id: idleChip
+                    required property var modelData
+                    readonly property bool selected: root.idleMinutes === modelData.minutes
+                    height: 32; width: idleLabel.implicitWidth + 28; radius: 16
+                    color: selected ? Qt.alpha(Theme.accent, 0.2) : "transparent"
+                    border.width: 1; border.color: selected ? Theme.accent : Theme.border
+                    Behavior on color { ColorAnimation { duration: Theme.fast } }
+                    Behavior on border.color { ColorAnimation { duration: Theme.fast } }
+                    Txt { id: idleLabel; anchors.centerIn: parent; text: idleChip.modelData.label; size: 13; strong: true
+                          color: idleChip.selected ? Theme.accent : Theme.textDim }
+                    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.idleMinutes = idleChip.modelData.minutes }
+                }
+            }
+        }
+        Row {
+            spacing: 8
+            Txt { anchors.verticalCenter: parent.verticalCenter; width: 130; text: "Run on"; dim: true; size: 13 }
+            Repeater {
+                model: [{ layers: 0, label: "CPU (RAM)" }, { layers: 999, label: "GPU (VRAM)" }]
+                delegate: Rectangle {
+                    id: gpuChip
+                    required property var modelData
+                    readonly property bool selected: (root.gpuLayers > 0 ? 999 : 0) === modelData.layers
+                    height: 32; width: gpuLabel.implicitWidth + 28; radius: 16
+                    color: selected ? Qt.alpha(Theme.accent, 0.2) : "transparent"
+                    border.width: 1; border.color: selected ? Theme.accent : Theme.border
+                    Behavior on color { ColorAnimation { duration: Theme.fast } }
+                    Behavior on border.color { ColorAnimation { duration: Theme.fast } }
+                    Txt { id: gpuLabel; anchors.centerIn: parent; text: gpuChip.modelData.label; size: 13; strong: true
+                          color: gpuChip.selected ? Theme.accent : Theme.textDim }
+                    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.gpuLayers = gpuChip.modelData.layers }
+                }
+            }
+        }
+        Txt {
+            width: parent.width; wrapMode: Text.Wrap; size: 12; dim: true
+            text: "Focus never downloads a model: choose a .gguf file you already have. \"Load when needed\" reads it the first time a page is reviewed and frees the memory after the time above; \"Keep loaded\" holds it until you quit. GPU needs a build of Focus with GPU support and otherwise falls back to the CPU."
+        }
+
         Txt { visible: root.error !== ""; text: root.error; color: Theme.bad; size: 13 }
         Row {
             anchors.right: parent.right
@@ -183,6 +264,7 @@ Sheet {
                     var ok = backend.setTrackingPolicy(root.workMode, root.otherMode, root.daysMask, root.startMinute, root.endMinute)
                     if (!ok) { root.error = "Those work hours do not make sense."; return }
                     backend.setProfile(roleField.text, purposeField.text)
+                    backend.setModelSettings(modelPathField.text, root.keepLoaded, root.idleMinutes, root.gpuLayers)
                     backend.setTitleSettings(root.titleDays, titleAppsField.text)
                     root.open = false
                 }

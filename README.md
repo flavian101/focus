@@ -91,8 +91,8 @@ If your network blocks sqlite.org, install SQLite another way (e.g. vcpkg) and c
   the next time you open that page it is labelled that way. That is how a video with "Claude" in its
   title stops counting as an AI tool.
 - **Suggestions from a local model.** The app is built to work with a language model that runs on
-  your own computer (a real one is not included yet; until one is installed nothing is asked and
-  nothing is suggested). Every couple of minutes, never during a focus session, it is asked about a
+  your own computer (none is included and none is ever downloaded: until you point Settings at a
+  model file, nothing is asked and nothing is suggested; see "A local model" below). Every couple of minutes, never during a focus session, it is asked about a
   few pages that had at least two minutes of your time and that you have not labelled. It sees the
   page's title, a few numbers (minutes, how much of the time you were typing or clicking, scrolls,
   visits) and what you wrote about yourself in Settings, never what was on the page, and nothing
@@ -131,6 +131,27 @@ If a rebuild fails with `LNK1104: cannot open file '...focus_ui.exe'`, the app i
 (closing its window keeps it in the tray so a session is not lost). Quit it from the tray icon,
 or run `Get-Process focus_ui | Stop-Process`, then build again.
 
+## A local model (optional)
+
+The suggestions above need a language model running on your machine. It is off by default and
+nothing is fetched unless you ask: Focus never downloads a model, you choose a `.gguf` file you
+already have.
+
+1. Build with the engine: `cmake --preset vs2026 -DFOCUS_WITH_LLAMA=ON` (downloads and compiles
+   llama.cpp, pinned to one commit, with no network code). For a GPU, add `-DGGML_VULKAN=ON`
+   (any GPU, needs the Vulkan SDK) or `-DGGML_CUDA=ON` (NVIDIA, needs the CUDA toolkit).
+2. In Settings, under the model line, press **Browse** and pick the file. A small instruct model
+   (roughly 1-4 billion parameters, 4-bit) is plenty: the model only ever answers one label.
+3. Choose how it is kept. **Load when needed** reads it the first time a page is reviewed and
+   frees the memory after 2 minutes to an hour unused. **Keep loaded** holds it until you quit.
+   **CPU (RAM)** keeps the weights in memory and computes on the processor; **GPU (VRAM)** puts the
+   layers on the graphics card, if the build has a GPU backend (otherwise it quietly uses the CPU).
+
+The answer is forced into one of the allowed labels, and the page title is handed over as plain
+text, so a hostile title cannot rewrite the instructions. To try a model without the app, run the
+tests with `FOCUS_TEST_MODEL=<path to the .gguf>`. Moving the llama.cpp pin (`cmake/Llama.cmake`)
+means re-reading its `llama.h`, because its C API changes often, and re-running that test.
+
 ## Run the console app
 
 Visual Studio: set `focus.exe` as the startup item and press F5. With no arguments it asks for
@@ -165,6 +186,7 @@ focus stats [--days N]
 src/
   core/      Timer, SessionManager, CheckIn, Statistics, Configuration   (portable, no Win32)
   services/  ActivityClassifier (AI awareness)                           (portable)
+  llm/       the local model: ModelFactory, LlamaModel (-DFOCUS_WITH_LLAMA)
   storage/   SQLite wrapper, migrations, repositories                    (portable)
   platform/  window detection, tray + notifications, hotkeys, paths      (Win32 only)
   app/       main, Application (message loop), console prompts, reports

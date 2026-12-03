@@ -47,7 +47,7 @@ qt_add_qml_module(focus_ui
     qml/Main.qml
 )
 
-target_link_libraries(focus_ui PRIVATE Qt6::Quick Qt6::Widgets focus_controller)
+target_link_libraries(focus_ui PRIVATE Qt6::Quick Qt6::Widgets focus_controller focus_llm)
 focus_enable_warnings(focus_ui)
 if(MSVC)
   # C4702 ("unreachable code") fires inside Qt's own template headers at /W4. It is noise from

@@ -14,6 +14,7 @@
 #include "controller/SessionController.h"
 #include "core/ActivitySource.h"
 #include "core/LocalModel.h"
+#include "core/ModelSettings.h"
 #include "storage/Database.h"
 
 // The only bridge between QML and C++. QML reads properties and calls the Q_INVOKABLE methods;
@@ -61,7 +62,8 @@ class FocusBackend : public QObject {
     // --- appearance (saved between runs) ------------------------------------------------------
     Q_PROPERTY(bool darkMode READ darkMode WRITE setDarkMode NOTIFY appearanceChanged)
     Q_PROPERTY(QString accent READ accent WRITE setAccent NOTIFY appearanceChanged)
-    Q_PROPERTY(QString modelStatus READ modelStatus NOTIFY activityChanged)  // "No local model" or "Using <name>"
+    Q_PROPERTY(QString modelStatus READ modelStatus NOTIFY activityChanged)  // "No local model", "Using <name>", or why it cannot run
+    Q_PROPERTY(QVariantMap modelSettings READ modelSettings NOTIFY activityChanged)  // path, keepLoaded, idleMinutes, gpuLayers, llamaBuiltIn
 
 public:
     // persistSettings=false keeps tests from writing the user's settings file.
@@ -75,6 +77,11 @@ public:
     void setLocalModel(std::unique_ptr<focus::LocalModel> model);
 
     QString modelStatus() const;
+    QVariantMap modelSettings() const;
+
+    // Builds the model the saved settings describe (none by default) and installs it. Call once at start-up, after the backend
+    // exists; the model file is only read from disk when the first question is asked, never here.
+    void applyModelSettings();
     QString phase() const;
     QString goal() const;
     QString approach() const;
@@ -141,6 +148,12 @@ public:
     // modes are "work", "private" or "off"; daysMask has bit 0 = Monday ... bit 6 = Sunday. Returns false if it does not make sense.
     Q_INVOKABLE bool setTrackingPolicy(const QString& workMode, const QString& otherMode, int daysMask, int startMinute, int endMinute);
     Q_INVOKABLE void setProfile(const QString& role, const QString& purpose);
+    // Saves the model file and how to keep it, and installs it. Nothing happens if nothing changed (a model that is loaded stays
+    // loaded). Waits for a question in progress, like setLocalModel. idleMinutes: free the model after this long unused;
+    // gpuLayers: 0 = CPU and RAM, 999 = as much as fits in VRAM (needs a llama.cpp built with a GPU backend).
+    Q_INVOKABLE void setModelSettings(const QString& path, bool keepLoaded, int idleMinutes, int gpuLayers);
+    // Opens the system file dialog for a .gguf file; "" if cancelled.
+    Q_INVOKABLE QString chooseModelFile();
     // "This app is <category>": category is "focus", "neutral", "distraction" or "ai"; "" resets the correction.
     Q_INVOKABLE void setAppCategory(const QString& app, const QString& category);
 
@@ -202,6 +215,7 @@ private:
     void collectReviewPass();
     void stopReviewPass();  // cancel what is running and wait for it
     std::unique_ptr<focus::LocalModel> model_;
+    QString modelNote_;  // why no model is running (no file, not built with llama.cpp...), shown in settings
     std::future<std::vector<focus::SessionController::ReviewOutcome>> pass_;
     std::shared_ptr<std::atomic<bool>> cancelPass_ = std::make_shared<std::atomic<bool>>(false);
     std::string passModel_, passDay_;
