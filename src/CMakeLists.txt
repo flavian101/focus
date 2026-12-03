@@ -2,6 +2,7 @@ add_subdirectory(core)
 add_subdirectory(services)
 add_subdirectory(storage)
 add_subdirectory(controller)
+add_subdirectory(llm)
 
 if(FOCUS_BUILD_UI)
   add_subdirectory(ui)

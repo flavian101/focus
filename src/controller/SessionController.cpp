@@ -61,6 +61,13 @@ void SessionController::loadTrackingSettings() {
     profile_.role    = settings.get("profile_role").value_or("");
     profile_.purpose = settings.get("profile_purpose").value_or("");
 
+    modelSettings_             = ModelSettings{};
+    modelSettings_.path        = settings.get("model_path").value_or("");
+    modelSettings_.keepLoaded  = settings.getInt("model_keep_loaded", 0) != 0;
+    modelSettings_.idleMinutes = settings.getInt("model_idle_minutes", modelSettings_.idleMinutes);
+    modelSettings_.gpuLayers   = settings.getInt("model_gpu_layers", modelSettings_.gpuLayers);
+    modelSettings_             = sanitized(modelSettings_);
+
     appRules_ = AppRuleRepository(db_).all();
     classifier_.setOverrides(appRules_);
 
@@ -104,6 +111,15 @@ void SessionController::setProfile(UserProfile profile) {
     SettingsRepository s(db_);
     s.set("profile_role", profile_.role);
     s.set("profile_purpose", profile_.purpose);
+}
+
+void SessionController::setModelSettings(ModelSettings settings) {
+    modelSettings_ = sanitized(std::move(settings));
+    SettingsRepository s(db_);
+    s.set("model_path", modelSettings_.path);
+    s.setInt("model_keep_loaded", modelSettings_.keepLoaded ? 1 : 0);
+    s.setInt("model_idle_minutes", modelSettings_.idleMinutes);
+    s.setInt("model_gpu_layers", modelSettings_.gpuLayers);
 }
 
 void SessionController::setAppCategory(const std::string& appName, ActivityCategory category, const std::string& day) {

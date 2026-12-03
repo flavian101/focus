@@ -15,6 +15,7 @@
 #include "core/AiAssessment.h"
 #include "core/DoomScroll.h"
 #include "core/LocalModel.h"
+#include "core/ModelSettings.h"
 #include "core/Suggestion.h"
 #include "core/TitleTracker.h"
 #include "core/Configuration.h"
@@ -196,6 +197,10 @@ public:
     // model has not looked at yet, most time first, at most `max`. (A model that is installed later is asked again about the
     // pages its predecessor was unsure about, but never about ones the user has answered.)
     std::vector<PageFacts> pagesToReview(const std::string& day, const std::string& modelName, int max);
+    // Which model file to use and how to keep it (saved). The controller only stores this: src/llm turns it into a model.
+    // Values are clamped, not rejected. Nothing is ever downloaded: the path is a file the user chose.
+    const ModelSettings& modelSettings() const { return modelSettings_; }
+    void setModelSettings(ModelSettings settings);
     // What the user has said about themselves, for the model's question.
     ModelContext modelContext() const { return ModelContext{profile_.role, profile_.purpose}; }
     // Remembers what the model said. A verdict becomes a pending suggestion only if the model is sure enough and disagrees with
@@ -236,6 +241,7 @@ private:
 
     TrackingPolicy policy_;
     UserProfile profile_;
+    ModelSettings modelSettings_;
     std::map<std::string, ActivityCategory> appRules_;
 
     std::vector<ActivityBucket> bucketsFor(const std::string& day);  // saved plus still buffered

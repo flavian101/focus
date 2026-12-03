@@ -11,6 +11,7 @@ option(FOCUS_BUILD_UI "Build the Qt Quick user interface (needs Qt 6.4 or newer)
 
 include(cmake/CompilerWarnings.cmake)
 include(cmake/Dependencies.cmake)
+include(cmake/Llama.cmake)  # FOCUS_WITH_LLAMA (off by default)
 
 # enable_testing() must come BEFORE any add_subdirectory() that declares tests,
 # otherwise CMake silently drops those tests (src/ui adds one).

@@ -34,6 +34,8 @@
 #include "core/Suggestion.h"
 #include "core/TitleTracker.h"
 #include "core/Tracking.h"
+#include "llm/LlamaModel.h"
+#include "llm/ModelFactory.h"
 #include "services/ActivityClassifier.h"
 #include "services/TitleNormalizer.h"
 #include "storage/AiVisitRepository.h"
