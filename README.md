@@ -137,9 +137,11 @@ The suggestions above need a language model running on your machine. It is off b
 nothing is fetched unless you ask: Focus never downloads a model, you choose a `.gguf` file you
 already have.
 
-1. Build with the engine: `cmake --preset vs2026 -DFOCUS_WITH_LLAMA=ON` (downloads and compiles
-   llama.cpp, pinned to one commit, with no network code). For a GPU, add `-DGGML_VULKAN=ON`
-   (any GPU, needs the Vulkan SDK) or `-DGGML_CUDA=ON` (NVIDIA, needs the CUDA toolkit).
+1. Build with the engine: `cmake --preset vs2026 -DFOCUS_WITH_LLAMA=ON`. llama.cpp is a git
+   submodule in `extern/llama.cpp` (no network code is built into it), and configure fetches it
+   for you the first time; by hand that is `git submodule update --init --depth 1`. For a GPU,
+   add `-DGGML_VULKAN=ON` (any GPU, needs the Vulkan SDK) or `-DGGML_CUDA=ON` (NVIDIA, needs the
+   CUDA toolkit). To build your own llama.cpp checkout instead, add `-DFOCUS_LLAMA_DIR=<path>`.
 2. In Settings, under the model line, press **Browse** and pick the file. A small instruct model
    (roughly 1-4 billion parameters, 4-bit) is plenty: the model only ever answers one label.
 3. Choose how it is kept. **Load when needed** reads it the first time a page is reviewed and
@@ -149,8 +151,9 @@ already have.
 
 The answer is forced into one of the allowed labels, and the page title is handed over as plain
 text, so a hostile title cannot rewrite the instructions. To try a model without the app, run the
-tests with `FOCUS_TEST_MODEL=<path to the .gguf>`. Moving the llama.cpp pin (`cmake/Llama.cmake`)
-means re-reading its `llama.h`, because its C API changes often, and re-running that test.
+tests with `FOCUS_TEST_MODEL=<path to the .gguf>`. Moving the llama.cpp version (the commit the
+submodule points at; see `git submodule status`) means re-reading its `llama.h`, because its C API
+changes often, and re-running that test.
 
 ## Run the console app
 
