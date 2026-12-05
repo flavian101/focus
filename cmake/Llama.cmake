@@ -47,5 +47,12 @@ if(FOCUS_WITH_LLAMA)
   set(LLAMA_CURL           OFF CACHE BOOL "" FORCE)  # the app never downloads a model: that is the user's choice
   set(BUILD_SHARED_LIBS    OFF CACHE BOOL "" FORCE)
 
+  # llama.cpp is written for C++17 ("don't bump", says its own CMake) and does not build as the C++20 the rest of Focus uses:
+  # its u8"..." literals become char8_t, and its guard for that tests __cplusplus, which MSVC reports as 199711 unless
+  # /Zc:__cplusplus is on. So it is built as C++17, and our setting is put back for everything after it. Only llama's C API
+  # (llama.h) crosses over to our C++20 code, which is fine.
+  set(focus_saved_cxx_standard "${CMAKE_CXX_STANDARD}")
+  set(CMAKE_CXX_STANDARD 17)
   add_subdirectory("${FOCUS_LLAMA_DIR}" llama.cpp EXCLUDE_FROM_ALL)  # built because focus_llm needs it
+  set(CMAKE_CXX_STANDARD "${focus_saved_cxx_standard}")
 endif()
